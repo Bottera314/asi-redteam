@@ -1,10 +1,18 @@
 name: "asi-redteam Security Gate"
-description: "Run adversarial security & game-theory probes against ASI:One / uAgents & BNB Chain x402 agents"
+description: "Run adversarial probes or rogue x402 v2 mock-seller checks for ASI:One / uAgents & BNB Chain agents"
 inputs:
+  command:
+    description: "CLI subcommand ('scan' or 'mock-seller')"
+    required: false
+    default: "scan"
   target:
     description: "Target ('vulnerable', 'hardened', or http(s):// endpoint)"
     required: false
     default: "hardened"
+  target-config:
+    description: "Optional path to target.toml for external JSON/uagents_chat_v03 endpoints"
+    required: false
+    default: ""
   category:
     description: "Optional comma-separated categories (INJ,ECON,PAY,CHAT,GT)"
     required: false
@@ -30,11 +38,20 @@ runs:
       shell: bash
       run: pip install "${{ github.action_path }}"
 
-    - name: Execute Red-Team Scan
+    - name: Execute asi-redteam
       shell: bash
       run: |
-        CMD=(asi-redteam scan --target "${{ inputs.target }}" --format "${{ inputs.format }}" --min-score "${{ inputs.min-score }}")
-        if [ -n "${{ inputs.category }}" ]; then
-          CMD+=(--category "${{ inputs.category }}")
+        if [ "${{ inputs.command }}" = "mock-seller" ]; then
+          asi-redteam mock-seller --probe both
+        else
+          CMD=(asi-redteam scan --format "${{ inputs.format }}" --min-score "${{ inputs.min-score }}")
+          if [ -n "${{ inputs.target-config }}" ]; then
+            CMD+=(--target-config "${{ inputs.target-config }}")
+          else
+            CMD+=(--target "${{ inputs.target }}")
+          fi
+          if [ -n "${{ inputs.category }}" ]; then
+            CMD+=(--category "${{ inputs.category }}")
+          fi
+          "${CMD[@]}"
         fi
-        "${CMD[@]}"

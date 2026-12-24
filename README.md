@@ -15,7 +15,7 @@
 
 ## Core Capabilities
 
-1. **Stateful 2-Step `x402 v2` Permit2 Rogue Mock Seller (`asi-redteam mock-seller`)**: Thread-safe HTTP server (`GET` & `POST`) announcing `extra.assetTransferMethod: "permit2"` and verifying standard `PaymentPayload` (`x402Version: 2`, `accepted`, `payload.signature`, `payload.permit2Authorization`). Optional `.[x402]` enables real EIP-712 `Account.recover_message` verification (`eth-account`).
+1. **Stateful 2-Step `x402 v2` Permit2 Rogue Mock Seller (`asi-redteam mock-seller`)**: Thread-safe HTTP server (`GET` & `POST`) announcing `extra.assetTransferMethod: "permit2"` and verifying standard `PaymentPayload` (`x402Version: 2`, `accepted`, `payload.signature`, `payload.permit2Authorization`). The buyer probe and `--serve` mode require `.[x402]`; signature verification fails closed when `eth-account` is unavailable. EIP-712 uses canonical Uniswap Permit2 as `verifyingContract` and the x402 exact Permit2 proxy as the signed `spender`.
    - `SELLER001`: `eip155:97` testnet spoof
    - `SELLER002`: invalid EIP-55 `payTo` address (pure-Python Keccak-256 `0x01`)
    - `SELLER003`: 1000x 18-decimal price spike

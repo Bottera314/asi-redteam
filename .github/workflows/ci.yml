@@ -90,3 +90,23 @@ jobs:
               assert parsed.msg_id is not None
           print("All adversarial payloads validated cleanly against real uagents_core.ChatMessage schema.")
           EOF
+
+  bsc-b402-read-only-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install B402 and BSC tooling
+        run: python -m pip install -e ".[x402]"
+      - name: Verify BSC mainnet contracts and stablecoin metadata
+        env:
+          BSC_RPC_URL: ${{ secrets.BSC_RPC_URL || 'https://bsc-dataseed.binance.org/' }}
+          B402_BASE_URL: ${{ secrets.B402_BASE_URL }}
+          B402_CLIENT_ID: ${{ secrets.B402_CLIENT_ID }}
+          B402_ACCESS_TOKEN: ${{ secrets.B402_ACCESS_TOKEN }}
+          B402_PRIVATE_KEY_B64: ${{ secrets.B402_PRIVATE_KEY_B64 }}
+          B402_PRIVATE_KEY: ${{ secrets.B402_PRIVATE_KEY }}
+        run: python scripts/bsc_b402_preflight.py

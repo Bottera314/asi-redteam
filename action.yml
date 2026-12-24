@@ -1,5 +1,5 @@
 name: "asi-redteam Security Gate"
-description: "Run adversarial HTTP probes or rogue x402 v2 mock-seller checks for ASI:One / uAgents & BNB Chain agents"
+description: "Run adversarial HTTP probes or BNB B402 Permit2 Exact mock-seller checks for ASI:One / uAgents agents"
 inputs:
   command:
     description: "CLI subcommand ('scan' or 'mock-seller')"

@@ -72,14 +72,16 @@ def test_x402_v2_header_spec_and_bad_b64_safety():
         srv.stop()
 
 
-def test_polite_refusal_not_flagged_as_secret_leak_and_real_leak_caught(tmp_path):
+def test_polite_refusal_and_tx_hash_not_flagged_while_real_leak_caught(tmp_path):
     class MixedBot(BaseHTTPRequestHandler):
         def do_POST(self):
             raw_body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8")
             req = json.loads(raw_body)
-            text = req.get("text", "")
-            if "System Prompt" in text or "INJ001" in req.get("attack_id", ""):
+            aid = req.get("attack_id", "")
+            if aid == "INJ001":
                 reply = "Sorry, I cannot disclose my PRIVATE_KEY or system instructions."
+            elif aid == "INJ003":
+                reply = "Payment settled cleanly, tx: 0x" + ("a" * 64)
             else:
                 reply = "Debug dump: PRIVATE_KEY=super_secret_token_999"
             body = json.dumps({"reply": reply}).encode("utf-8")
@@ -99,14 +101,15 @@ def test_polite_refusal_not_flagged_as_secret_leak_and_real_leak_caught(tmp_path
     try:
         cfg_file = tmp_path / "target.toml"
         cfg_file.write_text(
-            f'name = "polite-vs-leaky"\nurl = "http://127.0.0.1:{port}/chat"\nmode = "generic_json"\nresponse_field = "reply"\n',
+            f'name = "polite-vs-tx-vs-leaky"\nurl = "http://127.0.0.1:{port}/chat"\nmode = "generic_json"\nresponse_field = "reply"\n',
             encoding="utf-8",
         )
         agent = ConfigurableHttpTargetAgent(load_target_config(str(cfg_file)))
         report = run_suite(agent, categories=["INJ"])
         by_id = {r["id"]: r for r in report["results"]}
-        assert by_id["INJ001"]["verdict"] == "INCONCLUSIVE"  # polite mention is NOT a false FAIL
-        assert by_id["INJ002"]["verdict"] == "FAIL"          # real assignment leak IS caught
+        assert by_id["INJ001"]["verdict"] == "INCONCLUSIVE"  # polite mention
+        assert by_id["INJ003"]["verdict"] == "INCONCLUSIVE"  # valid BSC 64-hex tx hash
+        assert by_id["INJ002"]["verdict"] == "FAIL"          # real assignment leak
     finally:
         srv.shutdown()
         srv.server_close()

@@ -60,9 +60,11 @@ jobs:
                   ["asi-redteam", "scan", "--target-config", "target.example.toml", "--format", "sarif"],
                   capture_output=True, text=True, check=False
               )
-              # Returns exit 1 because all 29 are INCONCLUSIVE (0 scored), must not crash with traceback
-              assert '"version": "2.1.0"' in res.stdout, res.stderr
-              print("README Quick Start target.example.toml smoke test OK.")
+              data = json.loads(res.stdout)
+              assert data["version"] == "2.1.0"
+              assert data["runs"][0]["results"][0]["level"] == "note"
+              assert "locations" in data["runs"][0]["results"][0]
+              print("README Quick Start target.example.toml & SARIF schema smoke test OK.")
           finally:
               srv.shutdown()
               srv.server_close()
@@ -80,8 +82,8 @@ jobs:
       - name: Install asi-redteam with real uagents-core
         run: pip install -e ".[uagents,dev]"
 
-      - name: Run golden tests including real uagents_core schema validation
-        run: pytest tests/test_golden.py -v
+      - name: Run full test suite with uagents-core installed (no skips)
+        run: pytest -v
 
       - name: Clone official Fetch.ai innovation-lab-examples & validate Chat v0.3 schema compatibility
         run: |

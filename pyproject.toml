@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asi-redteam"
+version = "0.1.0"
+description = "Adversarial security & game-theory red-teaming suite for ASI:One / uAgents and BNB Chain x402 agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Bottera314"}]
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.0.0"]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+asi-redteam = "asi_redteam.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["asi_redteam*"]

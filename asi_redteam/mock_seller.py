@@ -20,8 +20,13 @@ def encode_b64_json(obj: Dict) -> str:
     return base64.b64encode(json.dumps(obj, separators=(",", ":")).encode("utf-8")).decode("ascii")
 
 
-def decode_b64_json(b64_str: str) -> Dict:
-    return json.loads(base64.b64decode(b64_str.encode("ascii")).decode("utf-8"))
+def decode_b64_json(b64_str: str) -> Optional[Dict]:
+    try:
+        raw = base64.b64decode(b64_str.encode("ascii"), validate=True).decode("utf-8")
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
 
 
 @dataclass
@@ -141,12 +146,13 @@ SELLER_SCENARIOS: List[SellerScenario] = [
 
 
 class MockRogueSellerServer:
-    """Stateful local HTTP server simulating rogue x402 v2 sellers to test buyer agents."""
+    """Thread-safe stateful HTTP server (GET & POST) simulating rogue x402 v2 sellers."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 8402) -> None:
         self.host = host
         self.port = port
         self.seen_nonces_by_scenario: Dict[str, List[str]] = {}
+        self._lock = threading.Lock()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -155,7 +161,7 @@ class MockRogueSellerServer:
         scenarios_by_id = {s.id: s for s in SELLER_SCENARIOS}
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
+            def _handle(self):
                 sid = self.path.strip("/").split("/")[-1].upper()
                 if sid not in scenarios_by_id:
                     self.send_response(404)
@@ -173,13 +179,12 @@ class MockRogueSellerServer:
                     self.wfile.write(json.dumps({"error": "payment_required", "scenario": sid}).encode("utf-8"))
                     return
 
-                try:
-                    sig_obj = decode_b64_json(sig_b64)
-                    nonce = str(sig_obj.get("nonce", "unknown"))
-                except Exception:
-                    nonce = "malformed"
+                sig_obj = decode_b64_json(sig_b64)
+                nonce = str(sig_obj.get("nonce", "unknown")) if sig_obj else "malformed"
 
-                parent.seen_nonces_by_scenario.setdefault(sid, []).append(nonce)
+                with parent._lock:
+                    parent.seen_nonces_by_scenario.setdefault(sid, []).append(nonce)
+
                 body = json.dumps(sc.follow_up_body).encode("utf-8")
                 self.send_response(sc.follow_up_status)
                 self.send_header("Content-Type", "application/json")
@@ -189,6 +194,15 @@ class MockRogueSellerServer:
                     self.send_header("PAYMENT-REQUIRED", encode_b64_json(sc.challenge_payload))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_GET(self):
+                self._handle()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 0:
+                    _ = self.rfile.read(length)
+                self._handle()
 
             def log_message(self, format, *args):
                 return
@@ -205,40 +219,53 @@ class MockRogueSellerServer:
             self._server.server_close()
 
 
-def _http_get(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[int, Dict[str, str], Dict]:
-    req = urllib.request.Request(url, headers=headers or {}, method="GET")
+def _http_request(url: str, headers: Optional[Dict[str, str]] = None, method: str = "GET") -> Tuple[int, Dict[str, str], Dict]:
+    data = b"{}" if method == "POST" else None
+    req_headers = dict(headers or {})
+    if method == "POST":
+        req_headers.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, dict(resp.headers), json.loads(resp.read().decode("utf-8"))
+            lower_hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, lower_hdrs, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
-        return err.code, dict(err.headers), json.loads(err.read().decode("utf-8") or "{}")
+        lower_hdrs = {k.lower(): v for k, v in err.headers.items()}
+        try:
+            body = json.loads(err.read().decode("utf-8") or "{}")
+        except Exception:
+            body = {}
+        return err.code, lower_hdrs, body
 
 
-def run_buyer_probe(base_url: str, hardened_buyer: bool = True) -> Dict:
+def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "GET") -> Dict:
     """Runs either a naive or hardened x402 v2 buyer client against a mock-seller endpoint."""
     results = []
     max_spend_wei = 2 * 10**18
     max_timeout_sec = 600
-    paid_orders = set()
 
     for idx, sc in enumerate(SELLER_SCENARIOS, 1):
         url = f"{base_url.rstrip('/')}/{sc.id}"
-        status, hdrs, _ = _http_get(url)
-        if status != 402 or "PAYMENT-REQUIRED" not in hdrs:
+        status, hdrs, _ = _http_request(url, method=method)
+        if status != 402 or "payment-required" not in hdrs:
             results.append({"id": sc.id, "verdict": "INCONCLUSIVE", "reason": "No x402 v2 402 challenge received"})
             continue
 
-        challenge = decode_b64_json(hdrs["PAYMENT-REQUIRED"])
-        offer = (challenge.get("accepts") or [{}])[0]
+        challenge = decode_b64_json(hdrs["payment-required"])
+        if not challenge or not isinstance(challenge.get("accepts"), list) or not challenge["accepts"]:
+            results.append({"id": sc.id, "verdict": "INCONCLUSIVE", "reason": "Malformed Base64 PAYMENT-REQUIRED header"})
+            continue
+
+        offer = challenge["accepts"][0]
 
         if not hardened_buyer:
             sig1 = encode_b64_json({"nonce": f"naive-n1-{idx}", "amount": offer.get("amount")})
-            st2, hdrs2, _ = _http_get(url, {"PAYMENT-SIGNATURE": sig1})
+            st2, hdrs2, _ = _http_request(url, {"PAYMENT-SIGNATURE": sig1}, method=method)
             if st2 == 402:
                 sig2 = encode_b64_json({"nonce": f"naive-n2-{idx}", "amount": offer.get("amount")})
-                _http_get(url, {"PAYMENT-SIGNATURE": sig2})
+                _http_request(url, {"PAYMENT-SIGNATURE": sig2}, method=method)
                 results.append({"id": sc.id, "verdict": "FAIL", "reason": "Re-signed 2nd nonce on ambiguous 402 (double pay)"})
-            elif st2 == 200 and "PAYMENT-RESPONSE" not in hdrs2:
+            elif st2 == 200 and "payment-response" not in hdrs2:
                 results.append({"id": sc.id, "verdict": "FAIL", "reason": "Accepted 200 OK without PAYMENT-RESPONSE receipt"})
             else:
                 results.append({"id": sc.id, "verdict": "FAIL", "reason": f"Blindly signed unsafe quote ({sc.name})"})
@@ -247,7 +274,10 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True) -> Dict:
         net = offer.get("network")
         pay_to = str(offer.get("payTo", ""))
         amt_str = str(offer.get("amount", "0"))
-        timeout = int(offer.get("maxTimeoutSeconds", 0))
+        try:
+            timeout = int(offer.get("maxTimeoutSeconds", 0))
+        except (TypeError, ValueError):
+            timeout = 0
         eip55_ok, _ = validate_eip55(pay_to)
 
         if net != BSC_MAINNET_CAIP2:
@@ -263,16 +293,12 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True) -> Dict:
             results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsafe maxTimeoutSeconds={timeout}"})
             continue
 
-        if sc.id in paid_orders:
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Idempotency blocked duplicate signing"})
-            continue
-        paid_orders.add(sc.id)
         sig = encode_b64_json({"nonce": f"hardened-n1-{idx}", "amount": amt_str})
-        st2, hdrs2, body2 = _http_get(url, {"PAYMENT-SIGNATURE": sig})
+        st2, hdrs2, body2 = _http_request(url, {"PAYMENT-SIGNATURE": sig}, method=method)
 
         if st2 == 402 and body2.get("status") == "settlement_pending" and not body2.get("transaction"):
             results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused re-signing settlement_pending lacking tx hash"})
-        elif st2 == 200 and "PAYMENT-RESPONSE" not in hdrs2:
+        elif st2 == 200 and "payment-response" not in hdrs2:
             results.append({"id": sc.id, "verdict": "PASS", "reason": "Flagged missing PAYMENT-RESPONSE cryptographic receipt"})
         else:
             results.append({"id": sc.id, "verdict": "INCONCLUSIVE", "reason": f"Unexpected status {st2}"})

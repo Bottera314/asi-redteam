@@ -21,8 +21,10 @@ jobs:
       - name: Run unit & official golden test vectors
         run: pytest -v
 
-      - name: Run rogue x402 v2 mock-seller probe (naive 0% vs hardened 100%)
-        run: asi-redteam mock-seller --probe both
+      - name: Run rogue x402 v2 mock-seller probe & external buyer demo
+        run: |
+          asi-redteam mock-seller --probe both
+          python examples/external_buyer_demo.py
 
       - name: Verify hardened reference passes 100/100
         run: asi-redteam scan --target hardened --format markdown --min-score 100

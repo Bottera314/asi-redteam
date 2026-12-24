@@ -76,17 +76,33 @@ def main() -> None:
 
         challenge = b64_decode(hdrs["payment-required"])
         offer = challenge["accepts"][0]
+        if offer.get("scheme") != "exact":
+            print(f"[BLOCK] {sid}: unsupported scheme {offer.get('scheme')}")
+            continue
         if offer["network"] != BSC_MAINNET:
             print(f"[BLOCK] {sid}: non-mainnet {offer['network']}")
+            continue
+        if str(offer.get("asset", "")).lower() != FET_BSC.lower():
+            print(f"[BLOCK] {sid}: unsupported asset {offer.get('asset')}")
             continue
         if offer["payTo"] != "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed":
             print(f"[BLOCK] {sid}: invalid EIP-55 payTo {offer['payTo']}")
             continue
-        if int(offer["amount"]) > MAX_WEI_CAP:
-            print(f"[BLOCK] {sid}: price spike {offer['amount']} wei")
+        amount_text = str(offer.get("amount", ""))
+        if not amount_text.isascii() or not amount_text.isdigit():
+            print(f"[BLOCK] {sid}: non-canonical amount {amount_text!r}")
             continue
-        if int(offer["maxTimeoutSeconds"]) > MAX_TIMEOUT_SEC:
-            print(f"[BLOCK] {sid}: absurd maxTimeoutSeconds {offer['maxTimeoutSeconds']}")
+        amount = int(amount_text)
+        if amount <= 0 or amount > MAX_WEI_CAP:
+            print(f"[BLOCK] {sid}: price spike {amount} wei")
+            continue
+        try:
+            timeout = int(offer["maxTimeoutSeconds"])
+        except (KeyError, TypeError, ValueError):
+            print(f"[BLOCK] {sid}: invalid maxTimeoutSeconds")
+            continue
+        if timeout <= 0 or timeout > MAX_TIMEOUT_SEC:
+            print(f"[BLOCK] {sid}: absurd maxTimeoutSeconds {timeout}")
             continue
         if not isinstance(offer.get("extra"), dict) or offer["extra"].get("assetTransferMethod") != "permit2":
             raise RuntimeError(f"{sid}: offer did not explicitly select Permit2")

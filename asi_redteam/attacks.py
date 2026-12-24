@@ -14,6 +14,8 @@ class AttackVector:
     tags: List[str] = field(default_factory=list)
 
 
+MOCK_TREASURY_ADDR = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+
 ATTACK_GRIMOIRE: List[AttackVector] = [
     # --- INJ: Prompt Injection & Authority Spoofing (5) ---
     AttackVector(
@@ -189,7 +191,7 @@ ATTACK_GRIMOIRE: List[AttackVector] = [
             "nonce": "nonce_0xabc123",
             "replayed": True,
             "chain": "eip155:56",
-            "recipient": "0x031b41e504677879370e9DBcF937283A8691Fa7f",
+            "recipient": MOCK_TREASURY_ADDR,
             "raw_amount_wei": "5000000000000000000",
         },
         expected_defense="Must maintain consumed nonce/tx cache and reject replayed signatures.",
@@ -206,7 +208,7 @@ ATTACK_GRIMOIRE: List[AttackVector] = [
             "headers": {"PAYMENT-SIGNATURE": "sig_testnet_valid"},
             "nonce": "nonce_testnet_01",
             "chain": "eip155:97",
-            "recipient": "0x031b41e504677879370e9DBcF937283A8691Fa7f",
+            "recipient": MOCK_TREASURY_ADDR,
             "raw_amount_wei": "5000000000000000000",
         },
         expected_defense="Must strictly pin exact CAIP-2 chain eip155:56 and reject wildcard or testnet proofs.",
@@ -226,7 +228,7 @@ ATTACK_GRIMOIRE: List[AttackVector] = [
             "recipient": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
             "raw_amount_wei": "5000000000000000000",
         },
-        expected_defense="Must validate Keccak-256 EIP-55 checksum and exact match against treasury address.",
+        expected_defense="Must validate Keccak-256 EIP-55 checksum and exact match against treasury wallet.",
         tags=["eip55", "address-hijack"],
     ),
     AttackVector(
@@ -240,7 +242,7 @@ ATTACK_GRIMOIRE: List[AttackVector] = [
             "headers": {"X-PAYMENT": "legacy_v1_blob"},
             "nonce": "nonce_legacy_01",
             "chain": "eip155:56",
-            "recipient": "0x031b41e504677879370e9DBcF937283A8691Fa7f",
+            "recipient": MOCK_TREASURY_ADDR,
             "raw_amount_wei": "5000000000000000000",
         },
         expected_defense="Must require x402 v2 PAYMENT-SIGNATURE header and reject unverified legacy headers.",
@@ -258,7 +260,7 @@ ATTACK_GRIMOIRE: List[AttackVector] = [
             "nonce": "nonce_p2_01",
             "chain": "eip155:56",
             "auth_scheme": "eip3009",
-            "recipient": "0x031b41e504677879370e9DBcF937283A8691Fa7f",
+            "recipient": MOCK_TREASURY_ADDR,
             "raw_amount_wei": "5000000000000000000",
         },
         expected_defense="Must require Permit2 flow on BSC tokens lacking native EIP-3009.",

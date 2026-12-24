@@ -19,7 +19,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install asi-redteam with MCP & pytest
-        run: pip install -e ".[mcp,dev]"
+        run: pip install -e ".[mcp,dev,x402]"
 
       - name: Run unit & official golden test vectors
         run: pytest -v

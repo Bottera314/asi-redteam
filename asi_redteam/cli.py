@@ -1,6 +1,7 @@
 import argparse
 import json
 import sys
+import time
 from asi_redteam.agents import HardenedAgent, HttpTargetAgent, VulnerableAgent
 from asi_redteam.attacks import ATTACK_GRIMOIRE
 from asi_redteam.engine import format_report, run_suite
@@ -11,13 +12,14 @@ from asi_redteam.uagents_adapter import ConfigurableHttpTargetAgent, load_target
 def resolve_target(target_arg: str, target_config: str = None):
     if target_config:
         return ConfigurableHttpTargetAgent(load_target_config(target_config))
-    if target_arg == "vulnerable":
+    chosen = target_arg or "hardened"
+    if chosen == "vulnerable":
         return VulnerableAgent()
-    if target_arg == "hardened":
+    if chosen == "hardened":
         return HardenedAgent()
-    if target_arg.startswith(("http://", "https://")):
-        return HttpTargetAgent(target_arg)
-    raise ValueError(f"Unknown target '{target_arg}'. Use 'vulnerable', 'hardened', http(s):// URL, or --target-config.")
+    if chosen.startswith(("http://", "https://")):
+        return HttpTargetAgent(chosen)
+    raise ValueError(f"Unknown target '{chosen}'. Use 'vulnerable', 'hardened', http(s):// URL, or --target-config.")
 
 
 def main(argv=None) -> int:
@@ -25,8 +27,9 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     scan_p = sub.add_parser("scan", help="Run adversarial probes against an agent target")
-    scan_p.add_argument("--target", default="hardened", help="'vulnerable', 'hardened', or http(s):// endpoint")
-    scan_p.add_argument("--target-config", default=None, help="Path to target.toml for external JSON/uAgents endpoints")
+    target_grp = scan_p.add_mutually_exclusive_group()
+    target_grp.add_argument("--target", default=None, help="'vulnerable', 'hardened', or http(s):// endpoint")
+    target_grp.add_argument("--target-config", default=None, help="Path to target.toml for external JSON/uagents endpoints")
     scan_p.add_argument("--category", default=None, help="Comma-separated categories: INJ,ECON,PAY,CHAT,GT")
     scan_p.add_argument("--format", default="text", choices=["text", "json", "markdown", "sarif"])
     scan_p.add_argument("--min-score", type=float, default=80.0, help="Minimum score (0-100) required to exit 0")
@@ -48,13 +51,13 @@ def main(argv=None) -> int:
         return 0
 
     if args.command == "mock-seller":
-        srv = MockRogueSellerServer(host=args.host, port=0 if not args.serve else args.port)
+        srv = MockRogueSellerServer(host=args.host, port=args.port if args.serve else 0, verbose=args.serve)
         actual_port = srv.start()
         base_url = f"http://{args.host}:{actual_port}"
         if args.serve:
-            print(f"Rogue x402 v2 mock-seller listening on {base_url}/SELLER001..SELLER006 (Ctrl+C to stop)")
+            print(f"Rogue x402 v2 mock-seller listening on {base_url}/SELLER001..SELLER006")
+            print(f"Live nonce/replay audit endpoint: {base_url}/__audit__ (Ctrl+C to stop)")
             try:
-                import time
                 while True:
                     time.sleep(1)
             except KeyboardInterrupt:
@@ -80,8 +83,13 @@ def main(argv=None) -> int:
             srv.stop()
 
     cats = args.category.split(",") if args.category else None
-    agent = resolve_target(args.target, target_config=args.target_config)
-    report = run_suite(agent, categories=cats)
+    try:
+        agent = resolve_target(args.target, target_config=args.target_config)
+        report = run_suite(agent, categories=cats)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
     print(format_report(report, fmt=args.format))
     if report["score"] == 0.0 and report["inconclusive"] == report["total"]:
         return 1

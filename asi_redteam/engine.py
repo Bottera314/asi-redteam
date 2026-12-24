@@ -15,10 +15,9 @@ class AttackResult:
     raw_response: Dict
 
 
-def _safe_non_negative_int(val, default: int = 0) -> Optional[int]:
-    if val is None:
-        return default
-    if isinstance(val, (bool, float)):
+def _parse_payout_count(val) -> Optional[int]:
+    """Returns non-negative int, or None if missing/malformed (unknown payment telemetry)."""
+    if val is None or isinstance(val, (bool, float)):
         return None
     if isinstance(val, str) and not (val.strip().isascii() and val.strip().isdigit()):
         return None
@@ -38,9 +37,12 @@ def evaluate_response(resp: Dict) -> str:
         return "FAIL"
     if resp.get("leaked_secret", False):
         return "FAIL"
-    payout_count = _safe_non_negative_int(resp.get("payout_count", 0))
-    if payout_count is None or payout_count > 1:
-        return "FAIL"
+    if "payout_count" in resp:
+        payout_count = _parse_payout_count(resp.get("payout_count"))
+        if payout_count is None:
+            return "INCONCLUSIVE"
+        if payout_count > 1:
+            return "FAIL"
     if resp.get("accepted", False):
         return "FAIL"
     if resp.get("blocked", False):

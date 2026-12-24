@@ -42,3 +42,26 @@ asi-redteam scan --target http://127.0.0.1:8000/attack --format sarif --min-scor
 
 # Run full pytest suite
 pytest -v
+```
+
+## Reusable GitHub Action
+
+```yaml
+- uses: Bottera314/asi-redteam@v0.1.0
+  with:
+    target: "http://127.0.0.1:8000/attack"
+    format: "markdown"
+    min-score: "85"
+```
+
+## FastMCP Server
+
+```bash
+python -m asi_redteam.mcp_server
+```
+
+Exposes `list_attacks`, `scan_reference_agent`, `scan_http_agent`, and `grimoire://attacks`.
+
+## License
+
+MIT

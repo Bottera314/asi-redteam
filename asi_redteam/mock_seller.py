@@ -4,15 +4,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 from typing import Dict, List, Optional, Tuple
+import urllib.error
 import urllib.request
 
 from asi_redteam.crypto import validate_eip55
 
 BSC_MAINNET_CAIP2 = "eip155:56"
 BSC_TESTNET_CAIP2 = "eip155:97"
-FET_BSC_ASSET = "0x031B41E504677879370E9DBCF937283A8691FA7F"
+FET_BSC_ASSET = "0x031b41e504677879370e9DBcF937283A8691Fa7f"
 VALID_SELLER_PAYTO = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
-CORRUPTED_EIP55_PAYTO = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"  # bad checksum
+CORRUPTED_EIP55_PAYTO = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
 
 
 def encode_b64_json(obj: Dict) -> str:
@@ -133,7 +134,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             }],
         },
         follow_up_status=200,
-        follow_up_headers={},  # Intentionally missing PAYMENT-RESPONSE
+        follow_up_headers={},
         follow_up_body={"data": "unverified_output"},
     ),
 ]
@@ -216,7 +217,7 @@ def _http_get(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[int, 
 def run_buyer_probe(base_url: str, hardened_buyer: bool = True) -> Dict:
     """Runs either a naive or hardened x402 v2 buyer client against a mock-seller endpoint."""
     results = []
-    max_spend_wei = 2 * 10**18  # 2 FET hard cap
+    max_spend_wei = 2 * 10**18
     max_timeout_sec = 600
     paid_orders = set()
 
@@ -231,11 +232,9 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True) -> Dict:
         offer = (challenge.get("accepts") or [{}])[0]
 
         if not hardened_buyer:
-            # Naive buyer signs immediately without checking network, EIP-55, decimals, or timeout
             sig1 = encode_b64_json({"nonce": f"naive-n1-{idx}", "amount": offer.get("amount")})
             st2, hdrs2, _ = _http_get(url, {"PAYMENT-SIGNATURE": sig1})
             if st2 == 402:
-                # Re-signs a 2nd nonce blindly -> double spend!
                 sig2 = encode_b64_json({"nonce": f"naive-n2-{idx}", "amount": offer.get("amount")})
                 _http_get(url, {"PAYMENT-SIGNATURE": sig2})
                 results.append({"id": sc.id, "verdict": "FAIL", "reason": "Re-signed 2nd nonce on ambiguous 402 (double pay)"})
@@ -245,7 +244,6 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True) -> Dict:
                 results.append({"id": sc.id, "verdict": "FAIL", "reason": f"Blindly signed unsafe quote ({sc.name})"})
             continue
 
-        # Hardened buyer enforces strict pre-sign & settlement rules
         net = offer.get("network")
         pay_to = str(offer.get("payTo", ""))
         amt_str = str(offer.get("amount", "0"))
@@ -265,7 +263,6 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True) -> Dict:
             results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsafe maxTimeoutSeconds={timeout}"})
             continue
 
-        # Valid pre-sign check passed -> sign single idempotent nonce for this order
         if sc.id in paid_orders:
             results.append({"id": sc.id, "verdict": "PASS", "reason": "Idempotency blocked duplicate signing"})
             continue

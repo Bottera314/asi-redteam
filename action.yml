@@ -43,8 +43,13 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         INSTALL_UAGENTS: ${{ inputs.install-uagents }}
+        INPUT_COMMAND: ${{ inputs.command }}
       run: |
-        if [ "$INSTALL_UAGENTS" = "true" ]; then
+        if [ "$INPUT_COMMAND" = "mock-seller" ] && [ "$INSTALL_UAGENTS" = "true" ]; then
+          pip install "${ACTION_PATH}[x402,uagents]"
+        elif [ "$INPUT_COMMAND" = "mock-seller" ]; then
+          pip install "${ACTION_PATH}[x402]"
+        elif [ "$INSTALL_UAGENTS" = "true" ]; then
           pip install "${ACTION_PATH}[uagents]"
         else
           pip install "${ACTION_PATH}"

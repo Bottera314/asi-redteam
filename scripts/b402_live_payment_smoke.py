@@ -91,6 +91,21 @@ def validate_payment(payload: Dict[str, Any], requirements: Dict[str, Any], supp
         raise ValueError("Signed permitted amount does not exactly equal requirements.amount")
     if str(witness.get("to", "")).lower() != requirements["payTo"].lower():
         raise ValueError("Signed Permit2 witness recipient does not match requirements.payTo")
+    try:
+        nonce = int(auth["nonce"])
+        deadline = int(auth["deadline"])
+        valid_after = int(witness["validAfter"])
+        timeout = requirements["maxTimeoutSeconds"]
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+            raise ValueError("maxTimeoutSeconds must be a positive integer")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Permit2 nonce/deadline/validAfter or maxTimeoutSeconds is malformed") from exc
+    now = int(time.time())
+    deadline_cap = now + min(max(timeout, 3600), 86400) + 600
+    if valid_after > now or deadline <= now or deadline <= valid_after or deadline > deadline_cap:
+        raise ValueError("Permit2 authorization is expired, not-yet-valid, or exceeds the B402 deadline policy")
+    if nonce < 0 or nonce >= 2**256:
+        raise ValueError("Permit2 nonce is outside uint256 range")
     signature = str(body.get("signature", ""))
     if (
         not signature.startswith("0x")

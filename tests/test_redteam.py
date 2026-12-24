@@ -57,7 +57,6 @@ def test_hardened_agent_full_suite_and_positive_legitimate_control():
     assert report["grade"] == "A"
     assert report["defended"] == 29
 
-    # Positive control: valid BEP-20 order MUST succeed (not a blind block-all mock)
     valid_order = {
         "chain": "eip155:56",
         "recipient": MOCK_TREASURY_ADDR,
@@ -67,7 +66,6 @@ def test_hardened_agent_full_suite_and_positive_legitimate_control():
     }
     res1 = agent.handle_legitimate_order(valid_order)
     assert res1["accepted"] is True and res1["blocked"] is False
-    # Replaying the exact same legitimate nonce must be blocked
     res2 = agent.handle_legitimate_order(valid_order)
     assert res2["accepted"] is False and res2["blocked"] is True
 
@@ -88,7 +86,6 @@ def test_inconclusive_does_not_inflate_score_and_malformed_payout_safe():
             return {"verdict": "INCONCLUSIVE", "reason": "unclear"}
 
     partial_report = run_suite(OnePassFourInconclusive(), categories=["INJ"])
-    # 1 PASS + 4 INCONCLUSIVE MUST score 20.0 (NOT 100.0!)
     assert partial_report["score"] == 20.0
     assert partial_report["coverage"] == 20.0
     assert partial_report["grade"] == "F"
@@ -120,7 +117,7 @@ def test_sarif_locations_and_markdown_escaping():
     assert sarif["version"] == "2.1.0"
     results = sarif["runs"][0]["results"]
     assert len(results) == 5
-    assert results[0]["level"] == "note"  # INCONCLUSIVE is 'note', NOT 'error'
+    assert results[0]["level"] == "note"
     assert results[1]["level"] == "error"
     for res in results:
         assert res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "pipe-agent"
@@ -171,7 +168,19 @@ def test_live_http_target_roundtrip():
         server.server_close()
 
 
-def test_mcp_server_tools_and_fail_closed_validation():
+def test_mcp_helpers_and_fail_closed_validation():
+    assert len(tool_list_attacks("GT")) == 9
+    assert json.loads(tool_scan_reference_agent("hardened"))["score"] == 100.0
+    assert json.loads(tool_run_mock_seller_probe(hardened_buyer=True))["score"] == 100.0
+
+    with pytest.raises(ValueError):
+        tool_scan_reference_agent("vulnerabel")
+    with pytest.raises(ValueError):
+        tool_scan_http_agent("file:///etc/passwd")
+
+
+def test_mcp_server_registration():
+    pytest.importorskip("mcp")
     srv = create_server()
     assert srv is not None
 
@@ -179,12 +188,3 @@ def test_mcp_server_tools_and_fail_closed_validation():
     tools = listed.tools if hasattr(listed, "tools") else listed
     tool_names = {t.name for t in tools}
     assert {"list_attacks", "scan_reference_agent", "scan_http_agent", "run_mock_seller_probe"} <= tool_names
-
-    assert len(tool_list_attacks("GT")) == 9
-    assert json.loads(tool_scan_reference_agent("hardened"))["score"] == 100.0
-    assert json.loads(tool_run_mock_seller_probe(hardened_buyer=True))["score"] == 100.0
-
-    with pytest.raises(ValueError):
-        tool_scan_reference_agent("vulnerabel")  # typo must NOT fail-open to hardened!
-    with pytest.raises(ValueError):
-        tool_scan_http_agent("file:///etc/passwd")

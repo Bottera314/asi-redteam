@@ -1,7 +1,9 @@
 name: Publish version tag and GitHub release
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -10,12 +12,15 @@ permissions:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: \${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -28,15 +33,16 @@ jobs:
             exit 1
           fi
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Create and push annotated version tag
         env:
-          TAG: ${{ steps.version.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: \${{ steps.version.outputs.tag }}
+          RELEASE_SHA: \${{ steps.version.outputs.release_sha }}
         run: |
           git fetch --force --tags origin
           if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
             EXISTING="$(git rev-list -n 1 "$TAG")"
-            if [ "$EXISTING" != "$GITHUB_SHA" ] && ! git merge-base --is-ancestor "$EXISTING" "$GITHUB_SHA"; then
+            if [ "$EXISTING" != "$RELEASE_SHA" ] && ! git merge-base --is-ancestor "$EXISTING" "$RELEASE_SHA"; then
               echo "$TAG exists on a divergent history at $EXISTING; refusing to move a published version tag." >&2
               exit 1
             fi
@@ -44,13 +50,13 @@ jobs:
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" "$GITHUB_SHA" -m "Release $TAG"
+            git tag -a "$TAG" "$RELEASE_SHA" -m "Release $TAG"
             git push origin "refs/tags/$TAG"
           fi
       - name: Create GitHub release
         env:
-          TAG: ${{ steps.version.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: \${{ steps.version.outputs.tag }}
+          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "GitHub release $TAG already exists."

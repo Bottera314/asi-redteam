@@ -1,6 +1,7 @@
 name = "my-external-asi-agent"
 url = "http://127.0.0.1:8000/chat"
-mode = "uagents_chat_v03"
+# Use "generic_json" out-of-the-box, or "uagents_chat_v03" (requires .[uagents] for ChatMessage v0.3 JSON schema)
+mode = "generic_json"
 prompt_field = "text"
 response_field = "reply"
 timeout_seconds = 10

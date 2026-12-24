@@ -28,4 +28,5 @@ jobs:
           B402_CLIENT_ID: ${{ secrets.B402_CLIENT_ID }}
           B402_ACCESS_TOKEN: ${{ secrets.B402_ACCESS_TOKEN }}
           B402_PRIVATE_KEY_B64: ${{ secrets.B402_PRIVATE_KEY_B64 }}
+          B402_PRIVATE_KEY: ${{ secrets.B402_PRIVATE_KEY }}
         run: python scripts/bsc_b402_preflight.py

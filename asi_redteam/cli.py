@@ -23,7 +23,7 @@ def resolve_target(target_arg: str, target_config: str = None):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="asi-redteam", description="Adversarial Red-Teaming & Rogue x402 v2 Suite for ASI:One & BNB Chain")
+    parser = argparse.ArgumentParser(prog="asi-redteam", description="Adversarial Red-Teaming & B402 Permit2 Exact fixture suite for ASI:One and BNB Chain")
     sub = parser.add_subparsers(dest="command", required=True)
 
     scan_p = sub.add_parser("scan", help="Run adversarial probes against an agent target")
@@ -34,7 +34,7 @@ def main(argv=None) -> int:
     scan_p.add_argument("--format", default="text", choices=["text", "json", "markdown", "sarif"])
     scan_p.add_argument("--min-score", type=float, default=80.0, help="Minimum score (0-100) required to exit 0")
 
-    seller_p = sub.add_parser("mock-seller", help="Start or probe rogue x402 v2 seller traps for buyer agents")
+    seller_p = sub.add_parser("mock-seller", help="Start or probe B402 Permit2 Exact seller fixtures for buyer agents")
     seller_p.add_argument("--host", default="127.0.0.1")
     seller_p.add_argument("--port", type=int, default=8402)
     seller_p.add_argument("--probe", default="both", choices=["naive", "hardened", "both"], help="Run built-in buyer probe")
@@ -59,13 +59,13 @@ def main(argv=None) -> int:
                 import eth_account  # noqa: F401
             except ImportError:
                 print(
-                    "Error: x402 server verification requires eth-account. "
+                    "Error: B402 Permit2 Exact verification requires eth-account. "
                     "Install with: pip install 'asi-redteam[x402]'",
                     file=sys.stderr,
                 )
                 srv.stop()
                 return 2
-            print(f"Rogue x402 v2 Permit2 mock-seller listening on {base_url}/SELLER001..SELLER007")
+            print(f"B402 Permit2 Exact fixture listening on {base_url}/SELLER001..SELLER007")
             print(f"Live nonce/replay audit endpoint: {base_url}/__audit__ (Ctrl+C to stop)")
             try:
                 while True:

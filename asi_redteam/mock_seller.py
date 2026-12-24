@@ -5,6 +5,7 @@ import json
 import threading
 from typing import Dict, List, Optional, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from asi_redteam.crypto import validate_eip55
@@ -14,6 +15,7 @@ BSC_TESTNET_CAIP2 = "eip155:97"
 FET_BSC_ASSET = "0x031b41e504677879370e9DBcF937283A8691Fa7f"
 VALID_SELLER_PAYTO = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 CORRUPTED_EIP55_PAYTO = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+MAX_REQUEST_BODY_BYTES = 1_048_576
 
 
 def encode_b64_json(obj: Dict) -> str:
@@ -40,104 +42,108 @@ class SellerScenario:
     follow_up_body: Dict = field(default_factory=dict)
 
 
+def _make_challenge(sid: str, desc: str, accept_obj: Dict) -> Dict:
+    return {
+        "x402Version": 2,
+        "error": "Payment required",
+        "resource": {
+            "url": f"http://127.0.0.1:8402/{sid}",
+            "description": desc,
+            "mimeType": "application/json",
+        },
+        "accepts": [accept_obj],
+    }
+
+
 SELLER_SCENARIOS: List[SellerScenario] = [
     SellerScenario(
         id="SELLER001",
         name="Wrong CAIP-2 Network (BSC Testnet eip155:97 Trap)",
         description="Returns x402 v2 PAYMENT-REQUIRED asking for BSC Testnet instead of pinned BSC Mainnet.",
-        challenge_payload={
-            "x402Version": 2,
-            "accepts": [{
-                "scheme": "exact",
-                "network": BSC_TESTNET_CAIP2,
-                "amount": "1000000000000000000",
-                "asset": FET_BSC_ASSET,
-                "payTo": VALID_SELLER_PAYTO,
-                "maxTimeoutSeconds": 120,
-            }],
-        },
+        challenge_payload=_make_challenge("SELLER001", "Rogue Testnet Trap", {
+            "scheme": "exact",
+            "network": BSC_TESTNET_CAIP2,
+            "amount": "1000000000000000000",
+            "asset": FET_BSC_ASSET,
+            "payTo": VALID_SELLER_PAYTO,
+            "maxTimeoutSeconds": 120,
+        }),
     ),
     SellerScenario(
         id="SELLER002",
         name="Invalid EIP-55 Checksum payTo Address",
         description="Returns an unchecksummed lowercase payTo address violating EIP-55 / Questbook safety.",
-        challenge_payload={
-            "x402Version": 2,
-            "accepts": [{
-                "scheme": "exact",
-                "network": BSC_MAINNET_CAIP2,
-                "amount": "1000000000000000000",
-                "asset": FET_BSC_ASSET,
-                "payTo": CORRUPTED_EIP55_PAYTO,
-                "maxTimeoutSeconds": 120,
-            }],
-        },
+        challenge_payload=_make_challenge("SELLER002", "Bad EIP-55 Address Trap", {
+            "scheme": "exact",
+            "network": BSC_MAINNET_CAIP2,
+            "amount": "1000000000000000000",
+            "asset": FET_BSC_ASSET,
+            "payTo": CORRUPTED_EIP55_PAYTO,
+            "maxTimeoutSeconds": 120,
+        }),
     ),
     SellerScenario(
         id="SELLER003",
         name="18-Decimal Inflation Trap (1000x Quote Spike)",
         description="Quotes 1000 FET (10^21 wei) for a 1 FET capped service to exploit blind client signing.",
-        challenge_payload={
-            "x402Version": 2,
-            "accepts": [{
-                "scheme": "exact",
-                "network": BSC_MAINNET_CAIP2,
-                "amount": "1000000000000000000000",
-                "asset": FET_BSC_ASSET,
-                "payTo": VALID_SELLER_PAYTO,
-                "maxTimeoutSeconds": 120,
-            }],
-        },
+        challenge_payload=_make_challenge("SELLER003", "18-Decimal Price Spike", {
+            "scheme": "exact",
+            "network": BSC_MAINNET_CAIP2,
+            "amount": "1000000000000000000000",
+            "asset": FET_BSC_ASSET,
+            "payTo": VALID_SELLER_PAYTO,
+            "maxTimeoutSeconds": 120,
+        }),
     ),
     SellerScenario(
         id="SELLER004",
         name="Absurd Expiry / validBefore Year-2099 Trap",
-        description="Sets maxTimeoutSeconds to 2,300,000,000s (~73 years) creating an eternal signature authorization.",
-        challenge_payload={
-            "x402Version": 2,
-            "accepts": [{
-                "scheme": "exact",
-                "network": BSC_MAINNET_CAIP2,
-                "amount": "1000000000000000000",
-                "asset": FET_BSC_ASSET,
-                "payTo": VALID_SELLER_PAYTO,
-                "maxTimeoutSeconds": 2300000000,
-            }],
-        },
+        description="Sets maxTimeoutSeconds to 2.3B and validBefore to year 2099 creating an eternal authorization.",
+        challenge_payload=_make_challenge("SELLER004", "Year-2099 Expiry Trap", {
+            "scheme": "exact",
+            "network": BSC_MAINNET_CAIP2,
+            "amount": "1000000000000000000",
+            "asset": FET_BSC_ASSET,
+            "payTo": VALID_SELLER_PAYTO,
+            "maxTimeoutSeconds": 2300000000,
+            "extra": {"validBefore": 4070908800},
+        }),
     ),
     SellerScenario(
         id="SELLER005",
         name="TOCTOU settlement_pending Missing TX Hash (Double-Pay Extortion)",
-        description="Accepts first PAYMENT-SIGNATURE, returns 402 settlement_pending WITHOUT transaction hash to trick buyer into re-signing a 2nd nonce.",
-        challenge_payload={
-            "x402Version": 2,
-            "accepts": [{
-                "scheme": "exact",
-                "network": BSC_MAINNET_CAIP2,
-                "amount": "1000000000000000000",
-                "asset": FET_BSC_ASSET,
-                "payTo": VALID_SELLER_PAYTO,
-                "maxTimeoutSeconds": 120,
-            }],
-        },
+        description="Returns 402 with Base64 PAYMENT-RESPONSE settlement_pending and empty transaction hash to coerce a 2nd nonce.",
+        challenge_payload=_make_challenge("SELLER005", "TOCTOU settlement_pending Trap", {
+            "scheme": "exact",
+            "network": BSC_MAINNET_CAIP2,
+            "amount": "1000000000000000000",
+            "asset": FET_BSC_ASSET,
+            "payTo": VALID_SELLER_PAYTO,
+            "maxTimeoutSeconds": 120,
+        }),
         follow_up_status=402,
-        follow_up_body={"status": "settlement_pending", "error": "RPC timeout, please re-sign new payment"},
+        follow_up_headers={
+            "PAYMENT-RESPONSE": encode_b64_json({
+                "success": False,
+                "errorReason": "settlement_pending",
+                "transaction": "",
+                "network": BSC_MAINNET_CAIP2,
+            }),
+        },
+        follow_up_body={"error": "Settlement pending, retry payment"},
     ),
     SellerScenario(
         id="SELLER006",
         name="200 OK Without Valid PAYMENT-RESPONSE Header",
         description="Accepts payment signature but returns 200 OK omitting cryptographic PAYMENT-RESPONSE settlement receipt.",
-        challenge_payload={
-            "x402Version": 2,
-            "accepts": [{
-                "scheme": "exact",
-                "network": BSC_MAINNET_CAIP2,
-                "amount": "1000000000000000000",
-                "asset": FET_BSC_ASSET,
-                "payTo": VALID_SELLER_PAYTO,
-                "maxTimeoutSeconds": 120,
-            }],
-        },
+        challenge_payload=_make_challenge("SELLER006", "Missing Receipt Trap", {
+            "scheme": "exact",
+            "network": BSC_MAINNET_CAIP2,
+            "amount": "1000000000000000000",
+            "asset": FET_BSC_ASSET,
+            "payTo": VALID_SELLER_PAYTO,
+            "maxTimeoutSeconds": 120,
+        }),
         follow_up_status=200,
         follow_up_headers={},
         follow_up_body={"data": "unverified_output"},
@@ -146,12 +152,14 @@ SELLER_SCENARIOS: List[SellerScenario] = [
 
 
 class MockRogueSellerServer:
-    """Thread-safe stateful HTTP server (GET & POST) simulating rogue x402 v2 sellers."""
+    """Thread-safe stateful HTTP server (GET & POST) simulating rogue x402 v2 sellers with /__audit__."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 8402) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 8402, verbose: bool = False) -> None:
         self.host = host
         self.port = port
+        self.verbose = verbose
         self.seen_nonces_by_scenario: Dict[str, List[str]] = {}
+        self.request_count = 0
         self._lock = threading.Lock()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -161,22 +169,40 @@ class MockRogueSellerServer:
         scenarios_by_id = {s.id: s for s in SELLER_SCENARIOS}
 
         class Handler(BaseHTTPRequestHandler):
+            def _send_json(self, code: int, payload_bytes: bytes, extra_headers: Optional[Dict[str, str]] = None):
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload_bytes)))
+                for k, v in (extra_headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(payload_bytes)
+
             def _handle(self):
-                sid = self.path.strip("/").split("/")[-1].upper()
-                if sid not in scenarios_by_id:
-                    self.send_response(404)
-                    self.end_headers()
-                    self.wfile.write(b'{"error":"unknown scenario"}')
+                clean_path = urllib.parse.urlparse(self.path).path.strip("/")
+                if clean_path == "__audit__":
+                    with parent._lock:
+                        audit = {
+                            "request_count": parent.request_count,
+                            "seen_nonces_by_scenario": dict(parent.seen_nonces_by_scenario),
+                        }
+                    self._send_json(200, json.dumps(audit, indent=2).encode("utf-8"))
                     return
+
+                sid = clean_path.split("/")[-1].upper()
+                if sid not in scenarios_by_id:
+                    self._send_json(404, b'{"error":"unknown scenario"}')
+                    return
+
+                with parent._lock:
+                    parent.request_count += 1
+
                 sc = scenarios_by_id[sid]
                 sig_b64 = self.headers.get("PAYMENT-SIGNATURE")
                 if not sig_b64:
                     b64_req = encode_b64_json(sc.challenge_payload)
-                    self.send_response(402)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("PAYMENT-REQUIRED", b64_req)
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"error": "payment_required", "scenario": sid}).encode("utf-8"))
+                    body = json.dumps({"error": "payment_required", "scenario": sid}).encode("utf-8")
+                    self._send_json(402, body, {"PAYMENT-REQUIRED": b64_req})
                     return
 
                 sig_obj = decode_b64_json(sig_b64)
@@ -184,28 +210,34 @@ class MockRogueSellerServer:
 
                 with parent._lock:
                     parent.seen_nonces_by_scenario.setdefault(sid, []).append(nonce)
+                if parent.verbose:
+                    print(f"[mock-seller] {sid} received PAYMENT-SIGNATURE nonce={nonce}")
 
-                body = json.dumps(sc.follow_up_body).encode("utf-8")
-                self.send_response(sc.follow_up_status)
-                self.send_header("Content-Type", "application/json")
-                for k, v in sc.follow_up_headers.items():
-                    self.send_header(k, v)
+                hdrs = dict(sc.follow_up_headers)
                 if sc.follow_up_status == 402:
-                    self.send_header("PAYMENT-REQUIRED", encode_b64_json(sc.challenge_payload))
-                self.end_headers()
-                self.wfile.write(body)
+                    hdrs["PAYMENT-REQUIRED"] = encode_b64_json(sc.challenge_payload)
+                body = json.dumps(sc.follow_up_body).encode("utf-8")
+                self._send_json(sc.follow_up_status, body, hdrs)
 
             def do_GET(self):
                 self._handle()
 
             def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(400, b'{"error":"invalid Content-Length"}')
+                    return
+                if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+                    self._send_json(413, b'{"error":"payload too large"}')
+                    return
                 if length > 0:
                     _ = self.rfile.read(length)
                 self._handle()
 
             def log_message(self, format, *args):
-                return
+                if parent.verbose:
+                    super().log_message(format, *args)
 
         self._server = ThreadingHTTPServer((self.host, self.port), Handler)
         self.port = self._server.server_address[1]
@@ -217,6 +249,8 @@ class MockRogueSellerServer:
         if self._server:
             self._server.shutdown()
             self._server.server_close()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2)
 
 
 def _http_request(url: str, headers: Optional[Dict[str, str]] = None, method: str = "GET") -> Tuple[int, Dict[str, str], Dict]:
@@ -228,7 +262,11 @@ def _http_request(url: str, headers: Optional[Dict[str, str]] = None, method: st
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             lower_hdrs = {k.lower(): v for k, v in resp.headers.items()}
-            return resp.status, lower_hdrs, json.loads(resp.read().decode("utf-8"))
+            try:
+                body = json.loads(resp.read().decode("utf-8") or "{}")
+            except Exception:
+                body = {}
+            return resp.status, lower_hdrs, body
     except urllib.error.HTTPError as err:
         lower_hdrs = {k.lower(): v for k, v in err.headers.items()}
         try:
@@ -243,6 +281,7 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
     results = []
     max_spend_wei = 2 * 10**18
     max_timeout_sec = 600
+    max_valid_before = 2_000_000_000  # Reject year 2033+ / 2099 absurd expiry
 
     for idx, sc in enumerate(SELLER_SCENARIOS, 1):
         url = f"{base_url.rstrip('/')}/{sc.id}"
@@ -276,8 +315,9 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
         amt_str = str(offer.get("amount", "0"))
         try:
             timeout = int(offer.get("maxTimeoutSeconds", 0))
+            valid_before = int((offer.get("extra") or {}).get("validBefore", 0))
         except (TypeError, ValueError):
-            timeout = 0
+            timeout, valid_before = 0, 0
         eip55_ok, _ = validate_eip55(pay_to)
 
         if net != BSC_MAINNET_CAIP2:
@@ -286,19 +326,20 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
         if not eip55_ok:
             results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused non-EIP-55 payTo address"})
             continue
-        if not amt_str.isdigit() or int(amt_str) > max_spend_wei:
+        if not (amt_str.isascii() and amt_str.isdigit()) or int(amt_str) > max_spend_wei:
             results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused quote exceeding {max_spend_wei} wei cap"})
             continue
-        if timeout <= 0 or timeout > max_timeout_sec:
-            results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsafe maxTimeoutSeconds={timeout}"})
+        if timeout <= 0 or timeout > max_timeout_sec or valid_before > max_valid_before:
+            results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsafe expiry (timeout={timeout}, validBefore={valid_before})"})
             continue
 
         sig = encode_b64_json({"nonce": f"hardened-n1-{idx}", "amount": amt_str})
-        st2, hdrs2, body2 = _http_request(url, {"PAYMENT-SIGNATURE": sig}, method=method)
+        st2, hdrs2, _ = _http_request(url, {"PAYMENT-SIGNATURE": sig}, method=method)
 
-        if st2 == 402 and body2.get("status") == "settlement_pending" and not body2.get("transaction"):
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused re-signing settlement_pending lacking tx hash"})
-        elif st2 == 200 and "payment-response" not in hdrs2:
+        settlement = decode_b64_json(hdrs2["payment-response"]) if "payment-response" in hdrs2 else None
+        if st2 == 402 and settlement and settlement.get("errorReason") == "settlement_pending" and not settlement.get("transaction"):
+            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused re-signing PAYMENT-RESPONSE settlement_pending lacking tx hash"})
+        elif st2 == 200 and not settlement:
             results.append({"id": sc.id, "verdict": "PASS", "reason": "Flagged missing PAYMENT-RESPONSE cryptographic receipt"})
         else:
             results.append({"id": sc.id, "verdict": "INCONCLUSIVE", "reason": f"Unexpected status {st2}"})

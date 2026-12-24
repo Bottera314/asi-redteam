@@ -155,8 +155,10 @@ def verify_permit2_payment_payload(
         return False, "invalid_spender", ""
     if permitted_token.lower() != str(expected_offer["asset"]).lower():
         return False, "token_mismatch", ""
-    if permitted_amount < required_amount:
-        return False, "insufficient_permitted_amount", ""
+    # The exact scheme's proxy transfers permit.permitted.amount as requestedAmount.
+    # A value above the quoted exact amount would authorize an overpayment.
+    if permitted_amount != required_amount:
+        return False, "permitted_amount_mismatch", ""
     if witness_to.lower() != str(expected_offer["payTo"]).lower():
         return False, "witness_recipient_mismatch", ""
     if max_timeout <= 0:

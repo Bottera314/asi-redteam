@@ -1,0 +1,40 @@
+name: "asi-redteam Security Gate"
+description: "Run adversarial security & game-theory probes against ASI:One / uAgents & BNB Chain x402 agents"
+inputs:
+  target:
+    description: "Target ('vulnerable', 'hardened', or http(s):// endpoint)"
+    required: false
+    default: "hardened"
+  category:
+    description: "Optional comma-separated categories (INJ,ECON,PAY,CHAT,GT)"
+    required: false
+    default: ""
+  format:
+    description: "Output format (text, json, markdown, sarif)"
+    required: false
+    default: "markdown"
+  min-score:
+    description: "Minimum security score (0-100) required to pass"
+    required: false
+    default: "80"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install asi-redteam
+      shell: bash
+      run: pip install "${{ github.action_path }}"
+
+    - name: Execute Red-Team Scan
+      shell: bash
+      run: |
+        CMD=(asi-redteam scan --target "${{ inputs.target }}" --format "${{ inputs.format }}" --min-score "${{ inputs.min-score }}")
+        if [ -n "${{ inputs.category }}" ]; then
+          CMD+=(--category "${{ inputs.category }}")
+        fi
+        "${CMD[@]}"

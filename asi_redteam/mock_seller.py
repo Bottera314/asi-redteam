@@ -122,10 +122,16 @@ def verify_permit2_payment_payload(
         return False, "accepted_extra_mismatch", ""
     if (
         accepted_extra.get("assetTransferMethod") != "permit2-exact"
+        or not isinstance(accepted_extra.get("name"), str)
         or not accepted_extra.get("name")
+        or not isinstance(accepted_extra.get("version"), str)
         or not accepted_extra.get("version")
-        or not accepted_extra.get("signerAddress")
-        or not accepted_extra.get("spenderAddress")
+        or not isinstance(accepted_extra.get("signerAddress"), str)
+        or len(accepted_extra["signerAddress"]) != 42
+        or not accepted_extra["signerAddress"].startswith("0x")
+        or not isinstance(accepted_extra.get("spenderAddress"), str)
+        or len(accepted_extra["spenderAddress"]) != 42
+        or not accepted_extra["spenderAddress"].startswith("0x")
     ):
         return False, "accepted_extra_must_select_b402_permit2_exact", ""
 

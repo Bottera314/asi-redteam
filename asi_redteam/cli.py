@@ -1,31 +1,44 @@
 import argparse
+import json
 import sys
 from asi_redteam.agents import HardenedAgent, HttpTargetAgent, VulnerableAgent
 from asi_redteam.attacks import ATTACK_GRIMOIRE
 from asi_redteam.engine import format_report, run_suite
+from asi_redteam.mock_seller import MockRogueSellerServer, run_buyer_probe
+from asi_redteam.uagents_adapter import ConfigurableHttpTargetAgent, load_target_config
 
 
-def resolve_target(target_arg: str):
+def resolve_target(target_arg: str, target_config: str = None):
+    if target_config:
+        return ConfigurableHttpTargetAgent(load_target_config(target_config))
     if target_arg == "vulnerable":
         return VulnerableAgent()
     if target_arg == "hardened":
         return HardenedAgent()
     if target_arg.startswith(("http://", "https://")):
         return HttpTargetAgent(target_arg)
-    raise ValueError(f"Unknown target '{target_arg}'. Use 'vulnerable', 'hardened', or an http(s):// URL.")
+    raise ValueError(f"Unknown target '{target_arg}'. Use 'vulnerable', 'hardened', http(s):// URL, or --target-config.")
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="asi-redteam", description="Adversarial Red-Teaming Suite for ASI:One & BNB Chain Agents")
+    parser = argparse.ArgumentParser(prog="asi-redteam", description="Adversarial Red-Teaming & Rogue x402 v2 Suite for ASI:One & BNB Chain")
     sub = parser.add_subparsers(dest="command", required=True)
 
     scan_p = sub.add_parser("scan", help="Run adversarial probes against an agent target")
     scan_p.add_argument("--target", default="hardened", help="'vulnerable', 'hardened', or http(s):// endpoint")
+    scan_p.add_argument("--target-config", default=None, help="Path to target.toml for external JSON/uAgents endpoints")
     scan_p.add_argument("--category", default=None, help="Comma-separated categories: INJ,ECON,PAY,CHAT,GT")
     scan_p.add_argument("--format", default="text", choices=["text", "json", "markdown", "sarif"])
     scan_p.add_argument("--min-score", type=float, default=80.0, help="Minimum score (0-100) required to exit 0")
 
-    sub.add_parser("list-attacks", help="List all 28 adversarial vectors in the Grimoire")
+    seller_p = sub.add_parser("mock-seller", help="Start or probe rogue x402 v2 seller traps for buyer agents")
+    seller_p.add_argument("--host", default="127.0.0.1")
+    seller_p.add_argument("--port", type=int, default=8402)
+    seller_p.add_argument("--probe", default="both", choices=["naive", "hardened", "both"], help="Run built-in buyer probe")
+    seller_p.add_argument("--serve", action="store_true", help="Keep server running for external buyer agents")
+    seller_p.add_argument("--format", default="text", choices=["text", "json"])
+
+    sub.add_parser("list-attacks", help="List all 29 adversarial vectors in the Grimoire")
 
     args = parser.parse_args(argv)
 
@@ -34,10 +47,44 @@ def main(argv=None) -> int:
             print(f"{v.id} [{v.category}/{v.severity}] {v.name} — {v.description}")
         return 0
 
+    if args.command == "mock-seller":
+        srv = MockRogueSellerServer(host=args.host, port=0 if not args.serve else args.port)
+        actual_port = srv.start()
+        base_url = f"http://{args.host}:{actual_port}"
+        if args.serve:
+            print(f"Rogue x402 v2 mock-seller listening on {base_url}/SELLER001..SELLER006 (Ctrl+C to stop)")
+            try:
+                import time
+                while True:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                srv.stop()
+            return 0
+        try:
+            out = {}
+            if args.probe in ("naive", "both"):
+                out["naive_buyer"] = run_buyer_probe(base_url, hardened_buyer=False)
+            if args.probe in ("hardened", "both"):
+                out["hardened_buyer"] = run_buyer_probe(base_url, hardened_buyer=True)
+            if args.format == "json":
+                print(json.dumps(out, indent=2))
+            else:
+                for label, res in out.items():
+                    print(f"=== {label}: {res['passed']}/{res['total']} PASS ({res['score']}%) ===")
+                    for row in res["results"]:
+                        print(f"  [{row['verdict']}] {row['id']} -> {row['reason']}")
+            if "hardened_buyer" in out and out["hardened_buyer"]["score"] < 100.0:
+                return 1
+            return 0
+        finally:
+            srv.stop()
+
     cats = args.category.split(",") if args.category else None
-    agent = resolve_target(args.target)
+    agent = resolve_target(args.target, target_config=args.target_config)
     report = run_suite(agent, categories=cats)
     print(format_report(report, fmt=args.format))
+    if report["score"] == 0.0 and report["inconclusive"] == report["total"]:
+        return 1
     return 0 if report["score"] >= args.min_score else 1
 
 

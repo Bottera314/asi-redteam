@@ -1,8 +1,9 @@
-"""Official external golden test vectors: Keccak-256 multi-block, EIP-55 (all 8), x402 v2, regex & uagents_core."""
+"""Official external golden test vectors: Keccak-256, EIP-55 (all 8), x402 v2 Permit2, regex & uagents_core."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -10,7 +11,14 @@ import pytest
 
 from asi_redteam.crypto import keccak256, to_eip55, validate_eip55
 from asi_redteam.engine import run_suite
-from asi_redteam.mock_seller import MockRogueSellerServer, decode_b64_json, run_buyer_probe
+from asi_redteam.mock_seller import (
+    CANONICAL_PERMIT2,
+    MockRogueSellerServer,
+    decode_b64_json,
+    encode_b64_json,
+    make_test_payment_payload,
+    run_buyer_probe,
+)
 from asi_redteam.uagents_adapter import (
     ConfigurableHttpTargetAgent,
     build_real_chat_envelope,
@@ -33,15 +41,10 @@ OFFICIAL_EIP55_VECTORS = [
 
 
 def test_keccak256_official_empty_short_and_multiblock_vectors():
-    # Official empty string vector
     assert keccak256(b"").hex() == "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
-    # Official eth-utils / Solidity 'testing' vector
     assert keccak256(b"testing").hex() == "5f16f4c7f149ac4f9510d9cf8cf384038ad348b3bcdc01915f95de12df9d1b02"
-    # Official Wikipedia/Ethereum 'fox' vector
     assert keccak256(b"The quick brown fox jumps over the lazy dog").hex() == "4d741b6f1eb29cb2a9b9911c82f56fa8d73b04959d3d9d222895df6c0b28aa15"
-    # Multi-block (>136-byte rate) deterministic regression digest
     assert keccak256(b"\x53" * 200).hex() == "b5c3dfd29dbb761941b60a8fe75c2eca0d06a46ba146642a6dd18b78d8685883"
-    # Distinct digests across exact 135/136/137 byte padding boundaries
     h135 = keccak256(b"a" * 135).hex()
     h136 = keccak256(b"a" * 136).hex()
     h137 = keccak256(b"a" * 137).hex()
@@ -70,10 +73,10 @@ def test_rogue_mock_seller_get_post_querystring_and_audit():
         naive = run_buyer_probe(base_url, hardened_buyer=False, method="GET")
         assert naive["passed"] == 0
         assert naive["score"] == 0.0
-        assert [n for n in srv.seen_nonces_by_scenario["SELLER005"] if n.startswith("naive")] == ["naive-n1-5", "naive-n2-5"]
+        assert len(srv.seen_nonces_by_scenario["SELLER005"]) == 2
 
         hardened_post = run_buyer_probe(base_url, hardened_buyer=True, method="POST")
-        assert hardened_post["passed"] == 6
+        assert hardened_post["passed"] == 7
         assert hardened_post["score"] == 100.0
 
         # Query string & dynamic resource.url matching bound port
@@ -82,6 +85,8 @@ def test_rogue_mock_seller_get_post_querystring_and_audit():
         assert exc.value.code == 402
         dec1 = decode_b64_json({k.lower(): v for k, v in exc.value.headers.items()}["payment-required"])
         assert dec1["resource"]["url"] == f"http://127.0.0.1:{port}/SELLER001"
+        assert dec1["accepts"][0]["extra"]["assetTransferMethod"] == "permit2"
+        assert dec1["accepts"][0]["extra"]["spenderAddress"] == CANONICAL_PERMIT2
 
         # Oversized POST (413)
         req_oversized = urllib.request.Request(
@@ -96,37 +101,76 @@ def test_rogue_mock_seller_get_post_querystring_and_audit():
 
         with urllib.request.urlopen(f"{base_url}/__audit__", timeout=5) as audit_resp:
             audit_data = json.loads(audit_resp.read().decode("utf-8"))
-        assert audit_data["request_count"] > 0
+        assert audit_data["missing_scenarios"] == []
         assert audit_data["buyer_passed"] is False
         assert "SELLER005" in audit_data["double_paid_scenarios"]
     finally:
         srv.stop()
 
 
-def test_x402_v2_spec_fields_validbefore_and_settlement_pending_header():
+def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
     assert decode_b64_json("!!!not-valid-base64!!!") is None
     srv = MockRogueSellerServer(host="127.0.0.1", port=0)
     port = srv.start()
     base_url = f"http://127.0.0.1:{port}"
     try:
-        with pytest.raises(urllib.error.HTTPError) as exc1:
+        # SELLER004 uses absurd maxTimeoutSeconds and Permit2 extra metadata
+        with pytest.raises(urllib.error.HTTPError) as exc4:
             urllib.request.urlopen(f"{base_url}/SELLER004", timeout=5)
-        dec4 = decode_b64_json({k.lower(): v for k, v in exc1.value.headers.items()}["payment-required"])
+        dec4 = decode_b64_json({k.lower(): v for k, v in exc4.value.headers.items()}["payment-required"])
         assert "resource" in dec4 and "error" in dec4
-        assert dec4["accepts"][0]["extra"]["validBefore"] == 4070908800
+        assert dec4["accepts"][0]["maxTimeoutSeconds"] == 2300000000
+        assert dec4["accepts"][0]["extra"]["assetTransferMethod"] == "permit2"
 
-        req = urllib.request.Request(
+        # Fake non-x402 payload {"nonce":"test"} MUST be rejected by server
+        fake_req = urllib.request.Request(
             f"{base_url}/SELLER005",
-            headers={"PAYMENT-SIGNATURE": "eyJub25jZSI6InRlc3QifQ=="},
+            headers={"PAYMENT-SIGNATURE": encode_b64_json({"nonce": "test"})},
+            method="GET",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_fake:
+            urllib.request.urlopen(fake_req, timeout=5)
+        fake_hdrs = {k.lower(): v for k, v in exc_fake.value.headers.items()}
+        fake_resp = decode_b64_json(fake_hdrs["payment-response"])
+        assert fake_resp["success"] is False
+        assert fake_resp["errorReason"] == "invalid_x402_version"
+
+        # Valid x402 v2 Permit2 PaymentPayload on SELLER005 -> malformed settlement_pending (empty tx)
+        with pytest.raises(urllib.error.HTTPError) as exc5_init:
+            urllib.request.urlopen(f"{base_url}/SELLER005", timeout=5)
+        ch5 = decode_b64_json({k.lower(): v for k, v in exc5_init.value.headers.items()}["payment-required"])
+        p5 = make_test_payment_payload(ch5, ch5["accepts"][0], nonce=900001, deadline=int(time.time()) + 120)
+        req5 = urllib.request.Request(
+            f"{base_url}/SELLER005",
+            headers={"PAYMENT-SIGNATURE": encode_b64_json(p5)},
             method="GET",
         )
         with pytest.raises(urllib.error.HTTPError) as exc5:
-            urllib.request.urlopen(req, timeout=5)
-        hdrs5 = {k.lower(): v for k, v in exc5.value.headers.items()}
-        settlement = decode_b64_json(hdrs5["payment-response"])
-        assert settlement["success"] is False
-        assert settlement["errorReason"] == "settlement_pending"
-        assert settlement["transaction"] == ""
+            urllib.request.urlopen(req5, timeout=5)
+        s5 = decode_b64_json({k.lower(): v for k, v in exc5.value.headers.items()}["payment-response"])
+        assert s5["success"] is False
+        assert s5["errorReason"] == "settlement_pending"
+        assert s5["transaction"] == ""
+
+        # Valid x402 v2 Permit2 PaymentPayload on SELLER007 -> valid settlement_pending (non-empty tx hash)
+        with pytest.raises(urllib.error.HTTPError) as exc7_init:
+            urllib.request.urlopen(f"{base_url}/SELLER007", timeout=5)
+        ch7 = decode_b64_json({k.lower(): v for k, v in exc7_init.value.headers.items()}["payment-required"])
+        p7 = make_test_payment_payload(ch7, ch7["accepts"][0], nonce=900001, deadline=int(time.time()) + 120)  # reused global nonce!
+        req7 = urllib.request.Request(
+            f"{base_url}/SELLER007",
+            headers={"PAYMENT-SIGNATURE": encode_b64_json(p7)},
+            method="GET",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc7:
+            urllib.request.urlopen(req7, timeout=5)
+        s7 = decode_b64_json({k.lower(): v for k, v in exc7.value.headers.items()}["payment-response"])
+        assert s7["errorReason"] == "settlement_pending"
+        assert s7["transaction"].startswith("0x") and len(s7["transaction"]) == 66
+
+        # Global nonce replay across SELLER005 -> SELLER007 MUST be flagged in /__audit__
+        audit = srv.evaluate_audit()
+        assert "900001" in audit["global_replayed_nonces"]
     finally:
         srv.stop()
 

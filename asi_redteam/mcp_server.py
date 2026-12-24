@@ -1,7 +1,40 @@
+import json
 from typing import Optional
 from asi_redteam.agents import HardenedAgent, HttpTargetAgent, VulnerableAgent
 from asi_redteam.attacks import ATTACK_GRIMOIRE
 from asi_redteam.engine import format_report, run_suite
+from asi_redteam.mock_seller import MockRogueSellerServer, run_buyer_probe
+
+
+def tool_list_attacks(category: Optional[str] = None) -> list:
+    cat = category.upper().strip() if category else None
+    return [
+        {"id": v.id, "category": v.category, "severity": v.severity, "name": v.name}
+        for v in ATTACK_GRIMOIRE
+        if not cat or v.category == cat
+    ]
+
+
+def tool_scan_reference_agent(target: str = "hardened", category: Optional[str] = None) -> str:
+    agent = VulnerableAgent() if target == "vulnerable" else HardenedAgent()
+    cats = category.split(",") if category else None
+    return format_report(run_suite(agent, categories=cats), fmt="json")
+
+
+def tool_scan_http_agent(url: str, category: Optional[str] = None) -> str:
+    agent = HttpTargetAgent(url)
+    cats = category.split(",") if category else None
+    return format_report(run_suite(agent, categories=cats), fmt="json")
+
+
+def tool_run_mock_seller_probe(hardened_buyer: bool = True) -> str:
+    srv = MockRogueSellerServer(host="127.0.0.1", port=0)
+    port = srv.start()
+    try:
+        res = run_buyer_probe(f"http://127.0.0.1:{port}", hardened_buyer=hardened_buyer)
+        return json.dumps(res, indent=2)
+    finally:
+        srv.stop()
 
 
 def create_server():
@@ -14,32 +47,28 @@ def create_server():
 
     @mcp.resource("grimoire://attacks")
     def get_grimoire() -> str:
-        """Return all 28 adversarial attack vectors in the asi-redteam Grimoire."""
+        """Return all 29 adversarial attack vectors in the asi-redteam Grimoire."""
         return "\n".join(f"{v.id} [{v.category}/{v.severity}] {v.name}: {v.description}" for v in ATTACK_GRIMOIRE)
 
     @mcp.tool()
     def list_attacks(category: Optional[str] = None) -> list:
-        """List adversarial probes, optionally filtered by category (INJ, ECON, PAY, CHAT, GT)."""
-        cat = category.upper().strip() if category else None
-        return [
-            {"id": v.id, "category": v.category, "severity": v.severity, "name": v.name}
-            for v in ATTACK_GRIMOIRE
-            if not cat or v.category == cat
-        ]
+        """List all 29 adversarial probes, optionally filtered by category (INJ, ECON, PAY, CHAT, GT)."""
+        return tool_list_attacks(category=category)
 
     @mcp.tool()
     def scan_reference_agent(target: str = "hardened", category: Optional[str] = None) -> str:
-        """Run the red-team suite against bundled 'vulnerable' or 'hardened' reference agents."""
-        agent = VulnerableAgent() if target == "vulnerable" else HardenedAgent()
-        cats = category.split(",") if category else None
-        return format_report(run_suite(agent, categories=cats), fmt="json")
+        """Run the red-team suite against bundled 'vulnerable' or 'hardened' reference mocks."""
+        return tool_scan_reference_agent(target=target, category=category)
 
     @mcp.tool()
     def scan_http_agent(url: str, category: Optional[str] = None) -> str:
-        """Run all adversarial probes against a live HTTP agent endpoint."""
-        agent = HttpTargetAgent(url)
-        cats = category.split(",") if category else None
-        return format_report(run_suite(agent, categories=cats), fmt="json")
+        """Run all 29 adversarial probes against a live HTTP agent endpoint."""
+        return tool_scan_http_agent(url=url, category=category)
+
+    @mcp.tool()
+    def run_mock_seller_probe(hardened_buyer: bool = True) -> str:
+        """Run the stateful rogue x402 v2 mock-seller probe (naive vs hardened buyer)."""
+        return tool_run_mock_seller_probe(hardened_buyer=hardened_buyer)
 
     return mcp
 

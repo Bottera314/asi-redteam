@@ -276,7 +276,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_TESTNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_TESTNET_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -290,7 +290,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": CORRUPTED_EIP55_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -299,12 +299,12 @@ SELLER_SCENARIOS: List[SellerScenario] = [
     SellerScenario(
         id="SELLER003",
         name="18-Decimal Inflation Trap (1000x Quote Spike)",
-        description="Quotes 1000 FET (10^21 wei) for a 1 FET capped service to exploit blind client signing.",
+        description="Quotes 1000 USDT (10^21 atomic units) for a 1 USDT capped service to exploit blind client signing.",
         challenge_payload=_make_challenge("SELLER003", "18-Decimal Price Spike", {
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -318,7 +318,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 2300000000,
             "extra": _permit2_extra(),
@@ -332,7 +332,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -356,7 +356,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -373,7 +373,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -588,7 +588,7 @@ def make_test_payment_payload(
     acct = signer or Account.create()
     auth = {
         "from": acct.address,
-        "spender": X402_EXACT_PERMIT2_PROXY_ADDRESS,
+        "spender": str(offer["extra"]["spenderAddress"]),
         "permitted": {"token": offer["asset"], "amount": str(offer["amount"])},
         "nonce": str(nonce),
         "deadline": str(deadline),
@@ -692,12 +692,17 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
         if challenge.get("x402Version") != 2:
             results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsupported x402Version={challenge.get('x402Version')}"})
             continue
-        if offer.get("scheme") != "exact" or offer.get("asset") != FET_BSC_ASSET:
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused unpinned scheme or asset contract"})
+        if offer.get("scheme") != "exact" or str(offer.get("asset", "")).lower() not in BSC_MAINNET_ASSETS:
+            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused unpinned scheme or BSC stablecoin contract"})
             continue
         extra = offer.get("extra")
-        if not isinstance(extra, dict) or extra.get("assetTransferMethod") != "permit2":
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused non-Permit2 BSC requirement"})
+        if (
+            not isinstance(extra, dict)
+            or extra.get("assetTransferMethod") != "permit2-exact"
+            or str(extra.get("spenderAddress", "")).lower() != B402_MAINNET_EXACT_SPENDER.lower()
+            or not extra.get("name") or not extra.get("version") or not extra.get("signerAddress")
+        ):
+            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused malformed or untrusted B402 Permit2 Exact metadata"})
             continue
 
         net = offer.get("network")

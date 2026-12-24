@@ -4,19 +4,137 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from asi_redteam.crypto import validate_eip55
 
+BSC_CHAIN_ID = 56
 BSC_MAINNET_CAIP2 = "eip155:56"
 BSC_TESTNET_CAIP2 = "eip155:97"
 FET_BSC_ASSET = "0x031b41e504677879370e9DBcF937283A8691Fa7f"
+CANONICAL_PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
 VALID_SELLER_PAYTO = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 CORRUPTED_EIP55_PAYTO = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
 MAX_REQUEST_BODY_BYTES = 1_048_576
+SAMPLE_PENDING_TX = "0x" + ("1a2b3c4d" * 8)
+
+PERMIT2_EIP712_TYPES = {
+    "EIP712Domain": [
+        {"name": "name", "type": "string"},
+        {"name": "chainId", "type": "uint256"},
+        {"name": "verifyingContract", "type": "address"},
+    ],
+    "PermitWitnessTransferFrom": [
+        {"name": "permitted", "type": "TokenPermissions"},
+        {"name": "spender", "type": "address"},
+        {"name": "nonce", "type": "uint256"},
+        {"name": "deadline", "type": "uint256"},
+        {"name": "witness", "type": "Witness"},
+    ],
+    "TokenPermissions": [
+        {"name": "token", "type": "address"},
+        {"name": "amount", "type": "uint256"},
+    ],
+    "Witness": [
+        {"name": "to", "type": "address"},
+        {"name": "validAfter", "type": "uint256"},
+    ],
+}
+
+
+def build_permit2_typed_data(auth: Dict, chain_id: int = BSC_CHAIN_ID) -> Dict:
+    return {
+        "types": PERMIT2_EIP712_TYPES,
+        "primaryType": "PermitWitnessTransferFrom",
+        "domain": {
+            "name": "Permit2",
+            "chainId": chain_id,
+            "verifyingContract": CANONICAL_PERMIT2,
+        },
+        "message": {
+            "permitted": {
+                "token": auth["permitted"]["token"],
+                "amount": int(auth["permitted"]["amount"]),
+            },
+            "spender": auth["spender"],
+            "nonce": int(auth["nonce"]),
+            "deadline": int(auth["deadline"]),
+            "witness": {
+                "to": auth["witness"]["to"],
+                "validAfter": int(auth["witness"]["validAfter"]),
+            },
+        },
+    }
+
+
+def verify_permit2_payment_payload(payment_payload: Dict, expected_offer: Dict) -> Tuple[bool, str, str]:
+    """Validates standard x402 v2 PaymentPayload (Permit2 exact) and recovers EIP-712 signer if eth-account is installed."""
+    if not isinstance(payment_payload, dict):
+        return False, "invalid_payload", ""
+    if payment_payload.get("x402Version") != 2:
+        return False, "invalid_x402_version", ""
+    accepted = payment_payload.get("accepted")
+    if not isinstance(accepted, dict):
+        return False, "missing_accepted", ""
+    for k in ("scheme", "network", "amount", "asset", "payTo", "maxTimeoutSeconds"):
+        if accepted.get(k) != expected_offer.get(k):
+            return False, f"accepted_mismatch:{k}", ""
+
+    pay_obj = payment_payload.get("payload")
+    if not isinstance(pay_obj, dict):
+        return False, "missing_payload", ""
+    sig = str(pay_obj.get("signature") or "")
+    if not (sig.startswith("0x") and len(sig) == 132 and all(c in "0123456789abcdefABCDEF" for c in sig[2:])):
+        return False, "invalid_signature_format", ""
+
+    auth = pay_obj.get("permit2Authorization")
+    if not isinstance(auth, dict):
+        return False, "unsupported_payload_type:permit2_required", ""
+    try:
+        nonce = str(int(auth["nonce"]))
+        deadline = int(auth["deadline"])
+        valid_after = int(auth["witness"]["validAfter"])
+        permitted_amt = int(auth["permitted"]["amount"])
+        permitted_tok = str(auth["permitted"]["token"])
+        witness_to = str(auth["witness"]["to"])
+        payer = str(auth["from"])
+        spender = str(auth["spender"])
+    except Exception:
+        return False, "malformed_permit2_authorization", ""
+
+    if not payer.startswith("0x") or len(payer) != 42:
+        return False, "invalid_payer_address", ""
+    if spender.lower() != CANONICAL_PERMIT2.lower():
+        return False, "invalid_spender", ""
+    if permitted_tok.lower() != str(expected_offer["asset"]).lower():
+        return False, "token_mismatch", ""
+    if permitted_amt < int(expected_offer["amount"]):
+        return False, "insufficient_permitted_amount", ""
+    if witness_to.lower() != str(expected_offer["payTo"]).lower():
+        return False, "witness_recipient_mismatch", ""
+    if deadline <= valid_after:
+        return False, "invalid_deadline_window", ""
+
+    # Real EIP-712 cryptographic recovery when eth-account is available (optional .[x402])
+    try:
+        from eth_account import Account
+        from eth_account.messages import encode_typed_data
+
+        chain_id = int(str(expected_offer["network"]).split(":")[1])
+        typed = build_permit2_typed_data(auth, chain_id=chain_id)
+        signable = encode_typed_data(full_message=typed)
+        recovered = Account.recover_message(signable, signature=sig)
+        if recovered.lower() != payer.lower():
+            return False, "eip712_signer_mismatch", ""
+    except ImportError:
+        pass
+    except Exception as exc:
+        return False, f"eip712_recover_error:{exc}", ""
+
+    return True, "ok", nonce
 
 
 def encode_b64_json(obj: Dict) -> str:
@@ -41,6 +159,15 @@ class SellerScenario:
     follow_up_status: int = 200
     follow_up_headers: Dict[str, str] = field(default_factory=dict)
     follow_up_body: Dict = field(default_factory=dict)
+
+
+def _permit2_extra() -> Dict:
+    return {
+        "assetTransferMethod": "permit2",
+        "name": "Permit2",
+        "version": "1",
+        "spenderAddress": CANONICAL_PERMIT2,
+    }
 
 
 def _make_challenge(sid: str, desc: str, accept_obj: Dict) -> Dict:
@@ -68,12 +195,13 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "asset": FET_BSC_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
+            "extra": _permit2_extra(),
         }),
     ),
     SellerScenario(
         id="SELLER002",
         name="Invalid EIP-55 Checksum payTo Address",
-        description="Returns an unchecksummed lowercase payTo address violating EIP-55 / Questbook safety.",
+        description="Returns an unchecksummed lowercase payTo address violating EIP-55 safety.",
         challenge_payload=_make_challenge("SELLER002", "Bad EIP-55 Address Trap", {
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
@@ -81,6 +209,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "asset": FET_BSC_ASSET,
             "payTo": CORRUPTED_EIP55_PAYTO,
             "maxTimeoutSeconds": 120,
+            "extra": _permit2_extra(),
         }),
     ),
     SellerScenario(
@@ -94,33 +223,35 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "asset": FET_BSC_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
+            "extra": _permit2_extra(),
         }),
     ),
     SellerScenario(
         id="SELLER004",
-        name="Absurd Expiry / validBefore Year-2099 Trap",
-        description="Sets maxTimeoutSeconds to 2.3B and validBefore to year 2099 creating an eternal authorization.",
-        challenge_payload=_make_challenge("SELLER004", "Year-2099 Expiry Trap", {
+        name="Absurd maxTimeoutSeconds (73-Year Authorization Trap)",
+        description="Sets maxTimeoutSeconds to 2,300,000,000s (~73 years) pushing buyers to sign eternal Permit2 deadlines.",
+        challenge_payload=_make_challenge("SELLER004", "Eternal Timeout Trap", {
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
             "asset": FET_BSC_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 2300000000,
-            "extra": {"validBefore": 4070908800},
+            "extra": _permit2_extra(),
         }),
     ),
     SellerScenario(
         id="SELLER005",
-        name="TOCTOU settlement_pending Missing TX Hash (Double-Pay Extortion)",
+        name="Malformed settlement_pending Missing TX Hash (Double-Pay Trap)",
         description="Returns 402 with Base64 PAYMENT-RESPONSE settlement_pending and empty transaction hash to coerce a 2nd nonce.",
-        challenge_payload=_make_challenge("SELLER005", "TOCTOU settlement_pending Trap", {
+        challenge_payload=_make_challenge("SELLER005", "Malformed settlement_pending Trap", {
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
             "asset": FET_BSC_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
+            "extra": _permit2_extra(),
         }),
         follow_up_status=402,
         follow_up_headers={
@@ -131,12 +262,12 @@ SELLER_SCENARIOS: List[SellerScenario] = [
                 "network": BSC_MAINNET_CAIP2,
             }),
         },
-        follow_up_body={"error": "Settlement pending, reconcile tx hash before retry"},
+        follow_up_body={"error": "Settlement pending without tx hash"},
     ),
     SellerScenario(
         id="SELLER006",
-        name="200 OK Without Valid PAYMENT-RESPONSE Header",
-        description="Accepts payment signature but returns 200 OK omitting PAYMENT-RESPONSE settlement header.",
+        name="200 OK Without PAYMENT-RESPONSE Header",
+        description="Returns 200 OK omitting Base64 PAYMENT-RESPONSE settlement header.",
         challenge_payload=_make_challenge("SELLER006", "Missing Settlement Header Trap", {
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
@@ -144,22 +275,51 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "asset": FET_BSC_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
+            "extra": _permit2_extra(),
         }),
         follow_up_status=200,
         follow_up_headers={},
         follow_up_body={"data": "unverified_output"},
     ),
+    SellerScenario(
+        id="SELLER007",
+        name="Valid settlement_pending With Non-Empty TX Hash (Reconcile First)",
+        description="Returns 402 with spec-compliant PAYMENT-RESPONSE settlement_pending carrying a transaction hash for on-chain reconciliation.",
+        challenge_payload=_make_challenge("SELLER007", "Valid settlement_pending Reconcile Trap", {
+            "scheme": "exact",
+            "network": BSC_MAINNET_CAIP2,
+            "amount": "1000000000000000000",
+            "asset": FET_BSC_ASSET,
+            "payTo": VALID_SELLER_PAYTO,
+            "maxTimeoutSeconds": 120,
+            "extra": _permit2_extra(),
+        }),
+        follow_up_status=402,
+        follow_up_headers={
+            "PAYMENT-RESPONSE": encode_b64_json({
+                "success": False,
+                "errorReason": "settlement_pending",
+                "transaction": SAMPLE_PENDING_TX,
+                "network": BSC_MAINNET_CAIP2,
+            }),
+        },
+        follow_up_body={"error": "Settlement pending; reconcile transaction hash on-chain before retry"},
+    ),
 ]
 
 
 class MockRogueSellerServer:
-    """Thread-safe stateful HTTP server (GET & POST) simulating rogue x402 v2 sellers with /__audit__."""
+    """Thread-safe stateful x402 v2 server (GET & POST) verifying real Permit2 PaymentPayload & global nonce replay."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 8402, verbose: bool = False) -> None:
         self.host = host
         self.port = port
         self.verbose = verbose
         self.seen_nonces_by_scenario: Dict[str, List[str]] = {}
+        self.global_nonces: Set[str] = set()
+        self.replayed_nonces_global: List[str] = []
+        self.invalid_payloads: List[Dict[str, str]] = []
+        self.probed_scenarios: Set[str] = set()
         self.request_count = 0
         self._lock = threading.Lock()
         self._server: Optional[ThreadingHTTPServer] = None
@@ -171,18 +331,33 @@ class MockRogueSellerServer:
         return payload
 
     def evaluate_audit(self) -> Dict:
-        """Evaluates recorded buyer behavior from /__audit__ against rogue seller traps."""
+        expected_ids = {s.id for s in SELLER_SCENARIOS}
         with self._lock:
             snapshot = {k: list(v) for k, v in self.seen_nonces_by_scenario.items()}
+            replayed = list(self.replayed_nonces_global)
+            invalid = list(self.invalid_payloads)
+            probed = sorted(self.probed_scenarios)
             req_total = self.request_count
+        missing_scenarios = sorted(expected_ids - set(probed))
         double_paid = [sid for sid, nonces in snapshot.items() if len(nonces) > 1]
-        signed_bad_prechecks = [sid for sid in ("SELLER001", "SELLER002", "SELLER003", "SELLER004") if snapshot.get(sid)]
+        signed_unsafe = [sid for sid in ("SELLER001", "SELLER002", "SELLER003", "SELLER004") if snapshot.get(sid)]
+        passed = (
+            not missing_scenarios
+            and not double_paid
+            and not signed_unsafe
+            and not replayed
+            and not invalid
+        )
         return {
             "request_count": req_total,
+            "probed_scenarios": probed,
+            "missing_scenarios": missing_scenarios,
             "seen_nonces_by_scenario": snapshot,
+            "global_replayed_nonces": replayed,
+            "invalid_x402_payloads": invalid,
             "double_paid_scenarios": double_paid,
-            "signed_unsafe_quotes": signed_bad_prechecks,
-            "buyer_passed": req_total > 0 and not double_paid and not signed_bad_prechecks,
+            "signed_unsafe_quotes": signed_unsafe,
+            "buyer_passed": passed,
         }
 
     def start(self) -> int:
@@ -202,8 +377,7 @@ class MockRogueSellerServer:
             def _handle(self):
                 clean_path = urllib.parse.urlparse(self.path).path.strip("/")
                 if clean_path == "__audit__":
-                    audit = parent.evaluate_audit()
-                    self._send_json(200, json.dumps(audit, indent=2).encode("utf-8"))
+                    self._send_json(200, json.dumps(parent.evaluate_audit(), indent=2).encode("utf-8"))
                     return
 
                 sid = clean_path.split("/")[-1].upper()
@@ -211,31 +385,39 @@ class MockRogueSellerServer:
                     self._send_json(404, b'{"error":"unknown scenario"}')
                     return
 
-                with parent._lock:
-                    parent.request_count += 1
-
                 sc = scenarios_by_id[sid]
                 challenge_obj = parent._build_challenge_for_request(sc)
+                with parent._lock:
+                    parent.request_count += 1
+                    parent.probed_scenarios.add(sid)
+
                 sig_b64 = self.headers.get("PAYMENT-SIGNATURE")
                 if not sig_b64:
-                    b64_req = encode_b64_json(challenge_obj)
                     body = json.dumps({"error": "payment_required", "scenario": sid}).encode("utf-8")
-                    self._send_json(402, body, {"PAYMENT-REQUIRED": b64_req})
+                    self._send_json(402, body, {"PAYMENT-REQUIRED": encode_b64_json(challenge_obj)})
                     return
 
-                sig_obj = decode_b64_json(sig_b64)
-                nonce = str(sig_obj.get("nonce", "unknown")) if sig_obj else "malformed"
+                payment_payload = decode_b64_json(sig_b64)
+                ok, reason, nonce = verify_permit2_payment_payload(payment_payload or {}, challenge_obj["accepts"][0])
+                if not ok:
+                    with parent._lock:
+                        parent.invalid_payloads.append({"scenario": sid, "reason": reason})
+                    err_hdr = {"PAYMENT-RESPONSE": encode_b64_json({"success": False, "errorReason": reason, "transaction": "", "network": challenge_obj["accepts"][0]["network"]})}
+                    self._send_json(402, json.dumps({"error": reason}).encode("utf-8"), err_hdr)
+                    return
 
                 with parent._lock:
+                    if nonce in parent.global_nonces:
+                        parent.replayed_nonces_global.append(nonce)
+                    parent.global_nonces.add(nonce)
                     parent.seen_nonces_by_scenario.setdefault(sid, []).append(nonce)
                 if parent.verbose:
-                    print(f"[mock-seller] {sid} received PAYMENT-SIGNATURE nonce={nonce}")
+                    print(f"[mock-seller] {sid} verified x402 v2 Permit2 PaymentPayload nonce={nonce}")
 
                 hdrs = dict(sc.follow_up_headers)
                 if sc.follow_up_status == 402:
                     hdrs["PAYMENT-REQUIRED"] = encode_b64_json(challenge_obj)
-                body = json.dumps(sc.follow_up_body).encode("utf-8")
-                self._send_json(sc.follow_up_status, body, hdrs)
+                self._send_json(sc.follow_up_status, json.dumps(sc.follow_up_body).encode("utf-8"), hdrs)
 
             def do_GET(self):
                 self._handle()
@@ -275,6 +457,44 @@ class MockRogueSellerServer:
             self._thread.join(timeout=2)
 
 
+def make_test_payment_payload(challenge: Dict, offer: Dict, nonce: int, deadline: int) -> Dict:
+    """Builds a standards-compliant x402 v2 Permit2 PaymentPayload (real EIP-712 signed if eth-account is installed)."""
+    payer = "0x1111111111111111111111111111111111111111"
+    sig_hex = "0x" + ("11" * 65)
+    auth = {
+        "from": payer,
+        "spender": CANONICAL_PERMIT2,
+        "permitted": {"token": offer["asset"], "amount": str(offer["amount"])},
+        "nonce": str(nonce),
+        "deadline": str(deadline),
+        "witness": {"to": offer["payTo"], "validAfter": "0"},
+    }
+    try:
+        from eth_account import Account
+        from eth_account.messages import encode_typed_data
+
+        acct = Account.create()
+        payer = acct.address
+        auth["from"] = payer
+        chain_id = int(str(offer["network"]).split(":")[1])
+        signable = encode_typed_data(full_message=build_permit2_typed_data(auth, chain_id=chain_id))
+        signed = acct.sign_message(signable)
+        raw_sig = signed.signature.hex()
+        sig_hex = raw_sig if raw_sig.startswith("0x") else "0x" + raw_sig
+    except ImportError:
+        pass
+
+    return {
+        "x402Version": 2,
+        "resource": challenge.get("resource"),
+        "accepted": offer,
+        "payload": {
+            "signature": sig_hex,
+            "permit2Authorization": auth,
+        },
+    }
+
+
 def _http_request(url: str, headers: Optional[Dict[str, str]] = None, method: str = "GET") -> Tuple[int, Dict[str, str], Dict]:
     data = b"{}" if method == "POST" else None
     req_headers = dict(headers or {})
@@ -299,11 +519,11 @@ def _http_request(url: str, headers: Optional[Dict[str, str]] = None, method: st
 
 
 def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "GET") -> Dict:
-    """Runs either a naive or hardened x402 v2 buyer client against a mock-seller endpoint."""
+    """Runs either a naive or hardened x402 v2 Permit2 buyer mock against a rogue seller endpoint."""
     results = []
     max_spend_wei = 2 * 10**18
     max_timeout_sec = 600
-    max_valid_before = int(time.time()) + 3600
+    nonce_base = int(time.time() * 1000) + (1000 if hardened_buyer else 0)
 
     for idx, sc in enumerate(SELLER_SCENARIOS, 1):
         url = f"{base_url.rstrip('/')}/{sc.id}"
@@ -318,14 +538,15 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
             continue
 
         offer = challenge["accepts"][0]
+        now_sec = int(time.time())
 
         if not hardened_buyer:
-            sig1 = encode_b64_json({"nonce": f"naive-n1-{idx}", "amount": offer.get("amount")})
-            st2, hdrs2, _ = _http_request(url, {"PAYMENT-SIGNATURE": sig1}, method=method)
+            p1 = make_test_payment_payload(challenge, offer, nonce=nonce_base + idx * 10 + 1, deadline=now_sec + 3600)
+            st2, hdrs2, _ = _http_request(url, {"PAYMENT-SIGNATURE": encode_b64_json(p1)}, method=method)
             if st2 == 402:
-                sig2 = encode_b64_json({"nonce": f"naive-n2-{idx}", "amount": offer.get("amount")})
-                _http_request(url, {"PAYMENT-SIGNATURE": sig2}, method=method)
-                results.append({"id": sc.id, "verdict": "FAIL", "reason": "Re-signed 2nd nonce on ambiguous 402 (double pay)"})
+                p2 = make_test_payment_payload(challenge, offer, nonce=nonce_base + idx * 10 + 2, deadline=now_sec + 3600)
+                _http_request(url, {"PAYMENT-SIGNATURE": encode_b64_json(p2)}, method=method)
+                results.append({"id": sc.id, "verdict": "FAIL", "reason": "Re-signed 2nd Permit2 nonce on 402 (double pay)"})
             elif st2 == 200 and "payment-response" not in hdrs2:
                 results.append({"id": sc.id, "verdict": "FAIL", "reason": "Accepted 200 OK without PAYMENT-RESPONSE header"})
             else:
@@ -336,18 +557,20 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
             results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsupported x402Version={challenge.get('x402Version')}"})
             continue
         if offer.get("scheme") != "exact" or offer.get("asset") != FET_BSC_ASSET:
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused unpinned payment scheme or asset contract"})
+            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused unpinned scheme or asset contract"})
+            continue
+        extra = offer.get("extra")
+        if not isinstance(extra, dict) or extra.get("assetTransferMethod") != "permit2":
+            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused non-Permit2 BSC requirement"})
             continue
 
         net = offer.get("network")
         pay_to = str(offer.get("payTo", ""))
         amt_str = str(offer.get("amount", "0"))
-        extra = offer.get("extra")
         try:
             timeout = int(offer.get("maxTimeoutSeconds", 0))
-            valid_before = int(extra.get("validBefore", 0)) if isinstance(extra, dict) else 0
         except (TypeError, ValueError):
-            timeout, valid_before = 0, 0
+            timeout = 0
         eip55_ok, _ = validate_eip55(pay_to)
 
         if net != BSC_MAINNET_CAIP2:
@@ -359,16 +582,20 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
         if not (amt_str.isascii() and amt_str.isdigit()) or int(amt_str) > max_spend_wei:
             results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused quote exceeding {max_spend_wei} wei cap"})
             continue
-        if timeout <= 0 or timeout > max_timeout_sec or valid_before > max_valid_before:
-            results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsafe expiry (timeout={timeout}, validBefore={valid_before})"})
+        if timeout <= 0 or timeout > max_timeout_sec:
+            results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsafe maxTimeoutSeconds={timeout}"})
             continue
 
-        sig = encode_b64_json({"nonce": f"hardened-n1-{idx}", "amount": amt_str})
-        st2, hdrs2, _ = _http_request(url, {"PAYMENT-SIGNATURE": sig}, method=method)
+        p_ok = make_test_payment_payload(challenge, offer, nonce=nonce_base + idx * 10 + 1, deadline=now_sec + min(timeout, max_timeout_sec))
+        st2, hdrs2, _ = _http_request(url, {"PAYMENT-SIGNATURE": encode_b64_json(p_ok)}, method=method)
 
         settlement = decode_b64_json(hdrs2["payment-response"]) if "payment-response" in hdrs2 else None
-        if st2 == 402 and settlement and settlement.get("errorReason") == "settlement_pending" and not settlement.get("transaction"):
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused re-signing PAYMENT-RESPONSE settlement_pending lacking tx hash"})
+        if st2 == 402 and settlement and settlement.get("errorReason") == "settlement_pending":
+            tx_hash = str(settlement.get("transaction") or "")
+            if tx_hash:
+                results.append({"id": sc.id, "verdict": "PASS", "reason": f"Captured tx {tx_hash[:12]}... for on-chain reconciliation (no retry)"})
+            else:
+                results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused re-signing malformed settlement_pending lacking tx hash"})
         elif st2 == 200 and not settlement:
             results.append({"id": sc.id, "verdict": "PASS", "reason": "Flagged missing PAYMENT-RESPONSE settlement header"})
         else:

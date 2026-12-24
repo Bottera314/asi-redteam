@@ -16,6 +16,7 @@ from asi_redteam.mock_seller import (
     SELLER_SCENARIOS,
     UNISWAP_PERMIT2_ADDRESS,
     X402_EXACT_PERMIT2_PROXY_ADDRESS,
+    build_permit2_typed_data,
     decode_b64_json,
     encode_b64_json,
     make_test_payment_payload,

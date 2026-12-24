@@ -21,10 +21,13 @@ jobs:
       - name: Install asi-redteam with MCP & pytest
         run: pip install -e ".[mcp,dev,x402]"
 
+      - name: Compile Python packages, scripts and tests
+        run: python -m compileall -q asi_redteam scripts tests
+
       - name: Run unit & official golden test vectors
         run: pytest -v
 
-      - name: Run rogue x402 v2 mock-seller probe (7 scenarios)
+      - name: Run B402 Permit2 Exact mock-seller probe (7 scenarios)
         run: asi-redteam mock-seller --probe both
 
       - name: Verify hardened reference passes 100/100
@@ -52,10 +55,13 @@ jobs:
           pip install -e ".[uagents,dev,x402]"
           pip install "eth-account>=0.13.0"
 
-      - name: Run full test suite with real EIP-712 recovery & uagents-core
+      - name: Compile Python packages, scripts and tests
+        run: python -m compileall -q asi_redteam scripts tests
+
+      - name: Run full test suite with real B402 EIP-712 recovery & uagents-core
         run: pytest -v
 
-      - name: Run independent EIP-712 buyer client against live mock-seller --serve
+      - name: Run independent B402 EIP-712 buyer against local mock-seller fixture
         run: |
           asi-redteam mock-seller --serve --port 8402 &
           SERVER_PID=$!

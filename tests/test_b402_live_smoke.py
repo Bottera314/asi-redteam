@@ -1,10 +1,19 @@
 import copy
+import importlib.util
 import time
+from pathlib import Path
 
 import pytest
 
 from asi_redteam.bsc import BSC_USDT
-from scripts.b402_live_payment_smoke import validate_payment
+
+_SMOKE_PATH = Path(__file__).resolve().parents[1] / "scripts" / "b402_live_payment_smoke.py"
+_SPEC = importlib.util.spec_from_file_location("b402_live_payment_smoke", _SMOKE_PATH)
+if _SPEC is None or _SPEC.loader is None:
+    raise RuntimeError("Could not load B402 live payment smoke validation module")
+_SMOKE_MODULE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_SMOKE_MODULE)
+validate_payment = _SMOKE_MODULE.validate_payment
 
 
 SPENDER = "0x3038f7ac3b4D1a3fe886BdCB5cD01e9f6BDd8633"

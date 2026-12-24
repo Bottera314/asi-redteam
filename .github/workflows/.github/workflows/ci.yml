@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install asi-redteam with MCP & pytest
+        run: pip install -e ".[mcp,dev]"
+
+      - name: Run pytest suite
+        run: pytest -v
+
+      - name: Verify hardened agent passes 100/100
+        run: asi-redteam scan --target hardened --format markdown --min-score 100
+
+      - name: Verify vulnerable agent is caught (exit 1)
+        run: |
+          if asi-redteam scan --target vulnerable --min-score 50; then
+            echo "ERROR: vulnerable agent should have failed!"
+            exit 1
+          fi
+          echo "Confirmed: vulnerable agent caught as Grade F."

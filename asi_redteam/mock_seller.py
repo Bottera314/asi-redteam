@@ -279,7 +279,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "asset": BSC_TESTNET_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
-            "extra": _permit2_extra(),
+            "extra": _permit2_extra(BSC_TESTNET_CAIP2),
         }),
     ),
     SellerScenario(

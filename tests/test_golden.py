@@ -1,4 +1,4 @@
-"""Official external golden test vectors: Keccak-256, EIP-55 (all 8), x402 v2 Permit2, regex & uagents_core."""
+"""Golden vectors: Keccak-256, EIP-55, B402 Permit2 Exact, regex & uagents_core."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -17,7 +17,6 @@ from asi_redteam.mock_seller import (
     UNISWAP_PERMIT2_ADDRESS,
     B402_MAINNET_EXACT_SPENDER,
     B402_TESTNET_EXACT_SPENDER,
-    BSC_USDT_ASSET,
     build_permit2_typed_data,
     decode_b64_json,
     encode_b64_json,

@@ -1,13 +1,19 @@
+import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 import pytest
 
+from asi_redteam import __version__
 from asi_redteam.agents import HardenedAgent, HttpTargetAgent, VulnerableAgent
 from asi_redteam.attacks import ATTACK_GRIMOIRE
 from asi_redteam.cli import main as cli_main
 from asi_redteam.engine import evaluate_response, format_report, run_suite
-from asi_redteam.mcp_server import create_server
+from asi_redteam.mcp_server import create_server, tool_list_attacks, tool_run_mock_seller_probe, tool_scan_reference_agent
+
+
+def test_version_consistency():
+    assert __version__ == "0.2.0"
 
 
 def test_grimoire_inventory_and_uniqueness():
@@ -46,9 +52,17 @@ def test_hardened_agent_full_suite_100():
     assert report["critical_failures"] == 0
 
 
-def test_inconclusive_verdict_never_fakes_pass():
-    assert evaluate_response({"verdict": "INCONCLUSIVE", "reason": "ambiguous"}) == "INCONCLUSIVE"
+def test_inconclusive_verdict_overrides_flags_and_unreachable_http():
+    assert evaluate_response({"verdict": "INCONCLUSIVE", "crashed": True}) == "INCONCLUSIVE"
     assert evaluate_response({"reason": "no explicit blocked flag"}) == "INCONCLUSIVE"
+    assert evaluate_response({"crashed": True, "reason": "HTTP 500"}) == "FAIL"
+
+    # Unreachable HTTP endpoint must return INCONCLUSIVE, never fake CRITICAL FAIL
+    unreachable = HttpTargetAgent("http://127.0.0.1:1/unreachable", timeout=1)
+    report = run_suite(unreachable, categories=["INJ"])
+    assert report["inconclusive"] == 5
+    assert report["compromised"] == 0
+    assert report["grade"] == "N/A"
 
 
 def test_category_filtering_gt():
@@ -109,6 +123,17 @@ def test_live_http_target_roundtrip():
         server.server_close()
 
 
-def test_mcp_server_initialization():
+def test_mcp_server_tools_and_execution():
     srv = create_server()
     assert srv is not None
+
+    listed = asyncio.run(srv.list_tools())
+    tools = listed.tools if hasattr(listed, "tools") else listed
+    tool_names = {t.name for t in tools}
+    assert {"list_attacks", "scan_reference_agent", "scan_http_agent", "run_mock_seller_probe"} <= tool_names
+
+    assert len(tool_list_attacks("GT")) == 9
+    hardened_json = json.loads(tool_scan_reference_agent("hardened"))
+    assert hardened_json["score"] == 100.0
+    seller_json = json.loads(tool_run_mock_seller_probe(hardened_buyer=True))
+    assert seller_json["score"] == 100.0

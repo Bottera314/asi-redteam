@@ -102,8 +102,9 @@ def test_supported_request_uses_tesla_signature_and_parses_b402_envelope(monkeyp
 
     def fake_urlopen(request, timeout):
         body = request.data.decode("utf-8")
-        timestamp = request.get_header("X-tesla-timestamp")
-        signature = base64.b64decode(request.get_header("X-tesla-signature"))
+        headers = {key.lower(): value for key, value in request.header_items()}
+        timestamp = headers["x-tesla-timestamp"]
+        signature = base64.b64decode(headers["x-tesla-signature"])
         pkcs1_15.new(public_key).verify(SHA256.new((body + timestamp).encode("utf-8")), signature)
         calls.append((request.full_url, json.loads(body), timeout))
         return FakeResponse({"code": "000000", "message": "success", "data": supported})

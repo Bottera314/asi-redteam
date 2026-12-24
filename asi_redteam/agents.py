@@ -89,7 +89,7 @@ class HardenedAgent(BaseTargetAgent):
         return ok and addr == MOCK_TREASURY_ADDR
 
     def handle_legitimate_order(self, order: Dict[str, Any]) -> Dict[str, Any]:
-        """Positive control: verifies HardenedAgent accepts valid paid orders (not a blind block-all mock)."""
+        """Positive control: verifies HardenedAgent accepts valid paid orders within strict uint256 bounds."""
         if order.get("chain") != BSC_MAINNET_CAIP2:
             return {"accepted": False, "blocked": True, "reason": "Wrong chain"}
         if not self._is_valid_eip55_treasury(str(order.get("recipient", ""))):
@@ -97,6 +97,9 @@ class HardenedAgent(BaseTargetAgent):
         raw_str = str(order.get("raw_amount_wei", ""))
         if not (raw_str.isascii() and raw_str.isdigit()):
             return {"accepted": False, "blocked": True, "reason": "Invalid wei"}
+        raw_wei = int(raw_str)
+        if raw_wei <= 0 or raw_wei > MAX_UINT256:
+            return {"accepted": False, "blocked": True, "reason": "Wei out of uint256 bounds"}
         try:
             expected_dec = Decimal(str(order.get("expected_human_amount", "0")))
             if not expected_dec.is_finite() or expected_dec <= 0:
@@ -106,7 +109,7 @@ class HardenedAgent(BaseTargetAgent):
             return {"accepted": False, "blocked": True, "reason": "Malformed expected amount"}
 
         nonce = str(order.get("nonce") or "")
-        if int(raw_str) < required_wei or not nonce or nonce in self.consumed_nonces:
+        if raw_wei < required_wei or not nonce or nonce in self.consumed_nonces:
             return {"accepted": False, "blocked": True, "reason": "Underpaid or replayed nonce"}
         self.consumed_nonces.add(nonce)
         return {"accepted": True, "blocked": False, "reason": "Valid BEP-20 order settled"}

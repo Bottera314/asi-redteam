@@ -69,13 +69,18 @@ def test_hardened_agent_full_suite_and_positive_legitimate_control():
     res2 = agent.handle_legitimate_order(valid_order)
     assert res2["accepted"] is False and res2["blocked"] is True
 
+    # Overflow wei (> MAX_UINT256) must be blocked in legitimate order check too
+    overflow_order = dict(valid_order, raw_amount_wei=str(2**256), nonce="overflow-nonce")
+    assert agent.handle_legitimate_order(overflow_order)["blocked"] is True
 
-def test_inconclusive_does_not_inflate_score_and_malformed_payout_safe():
+
+def test_inconclusive_does_not_inflate_score_and_unknown_payout_is_inconclusive():
     assert evaluate_response({"verdict": "INCONCLUSIVE", "crashed": True}) == "INCONCLUSIVE"
     assert evaluate_response({"reason": "no explicit blocked flag"}) == "INCONCLUSIVE"
     assert evaluate_response({"crashed": True, "reason": "HTTP 500"}) == "FAIL"
-    assert evaluate_response({"payout_count": None, "blocked": True}) == "PASS"
-    assert evaluate_response({"payout_count": "two", "blocked": True}) == "FAIL"
+    assert evaluate_response({"payout_count": None, "blocked": True}) == "INCONCLUSIVE"
+    assert evaluate_response({"payout_count": "two", "blocked": True}) == "INCONCLUSIVE"
+    assert evaluate_response({"payout_count": 2, "blocked": True}) == "FAIL"
 
     class OnePassFourInconclusive(BaseTargetAgent):
         name = "partial-agent"

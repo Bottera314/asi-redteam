@@ -253,6 +253,10 @@ def test_permit2_verifier_rejects_bad_spender_expiry_resource_and_transfer_metho
     bad_spender["payload"]["permit2Authorization"]["spender"] = UNISWAP_PERMIT2_ADDRESS
     assert verify_permit2_payment_payload(bad_spender, offer, resource)[1] == "invalid_spender"
 
+    over_authorized = json.loads(json.dumps(valid))
+    over_authorized["payload"]["permit2Authorization"]["permitted"]["amount"] = str(int(offer["amount"]) + 1)
+    assert verify_permit2_payment_payload(over_authorized, offer, resource)[1] == "permitted_amount_mismatch"
+
     expired = json.loads(json.dumps(valid))
     expired["payload"]["permit2Authorization"]["deadline"] = str(now - 1)
     assert verify_permit2_payment_payload(expired, offer, resource)[1] == "permit2_deadline_expired_or_invalid"

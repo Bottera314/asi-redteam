@@ -41,7 +41,7 @@ jobs:
           fi
           echo "Confirmed: vulnerable agent caught as Grade F."
 
-  verify-real-x402-eip712-and-uagents:
+  verify-real-b402-eip712-and-uagents:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install asi-redteam with real uagents-core & eth-account
+      - name: Install asi-redteam with real B402 EIP-712 & uagents-core
         run: |
           pip install -e ".[uagents,dev,x402]"
           pip install "eth-account>=0.13.0"

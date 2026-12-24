@@ -55,7 +55,17 @@ def main(argv=None) -> int:
         actual_port = srv.start()
         base_url = f"http://{args.host}:{actual_port}"
         if args.serve:
-            print(f"Rogue x402 v2 mock-seller listening on {base_url}/SELLER001..SELLER006")
+            try:
+                import eth_account  # noqa: F401
+            except ImportError:
+                print(
+                    "Error: x402 server verification requires eth-account. "
+                    "Install with: pip install 'asi-redteam[x402]'",
+                    file=sys.stderr,
+                )
+                srv.stop()
+                return 2
+            print(f"Rogue x402 v2 Permit2 mock-seller listening on {base_url}/SELLER001..SELLER007")
             print(f"Live nonce/replay audit endpoint: {base_url}/__audit__ (Ctrl+C to stop)")
             try:
                 while True:
@@ -79,6 +89,9 @@ def main(argv=None) -> int:
             if "hardened_buyer" in out and out["hardened_buyer"]["score"] < 100.0:
                 return 1
             return 0
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         finally:
             srv.stop()
 

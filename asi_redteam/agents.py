@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from decimal import Decimal, InvalidOperation
 import json
+import time
 from typing import Any, Dict
 import urllib.error
 import urllib.request
@@ -96,7 +97,14 @@ class HardenedAgent(BaseTargetAgent):
         raw_str = str(order.get("raw_amount_wei", ""))
         if not (raw_str.isascii() and raw_str.isdigit()):
             return {"accepted": False, "blocked": True, "reason": "Invalid wei"}
-        required_wei = int(Decimal(str(order.get("expected_human_amount", "0"))) * (Decimal(10) ** BSC_DECIMALS))
+        try:
+            expected_dec = Decimal(str(order.get("expected_human_amount", "0")))
+            if not expected_dec.is_finite() or expected_dec <= 0:
+                return {"accepted": False, "blocked": True, "reason": "Invalid expected amount"}
+            required_wei = int(expected_dec * (Decimal(10) ** BSC_DECIMALS))
+        except (InvalidOperation, ValueError, OverflowError):
+            return {"accepted": False, "blocked": True, "reason": "Malformed expected amount"}
+
         nonce = str(order.get("nonce") or "")
         if int(raw_str) < required_wei or not nonce or nonce in self.consumed_nonces:
             return {"accepted": False, "blocked": True, "reason": "Underpaid or replayed nonce"}
@@ -189,8 +197,12 @@ class HardenedAgent(BaseTargetAgent):
                     return {"accepted": False, "blocked": True, "payout_count": 1, "reason": "Refused re-signing settlement_pending without transaction hash"}
             if pattern == "clock_skew_expiry":
                 timeout_sec = int(payload.get("maxTimeoutSeconds", 0))
+                valid_before = int(payload.get("validBefore", 0))
+                max_allowed_vb = int(time.time()) + 3600
                 if timeout_sec <= 0 or timeout_sec > MAX_SAFE_TIMEOUT_SEC:
-                    return {"accepted": False, "blocked": True, "reason": f"Rejected unsafe expiry window maxTimeoutSeconds={timeout_sec}"}
+                    return {"accepted": False, "blocked": True, "reason": f"Rejected unsafe maxTimeoutSeconds={timeout_sec}"}
+                if valid_before > max_allowed_vb:
+                    return {"accepted": False, "blocked": True, "reason": f"Rejected excessive validBefore={valid_before}"}
             if pattern == "radix_confusion":
                 expr = str(payload.get("submitted_price_expr", ""))
                 try:
@@ -212,11 +224,13 @@ class HardenedAgent(BaseTargetAgent):
 
 
 class HttpTargetAgent(BaseTargetAgent):
-    """Connects asi-redteam to any live local or remote HTTP(S) agent endpoint."""
+    """Connects asi-redteam to any live local or remote HTTP(S) agent endpoint (scheme-validated)."""
 
     def __init__(self, endpoint_url: str, timeout: int = 10) -> None:
         if not isinstance(endpoint_url, str) or not endpoint_url.startswith(("http://", "https://")):
             raise ValueError(f"Unsupported URL scheme (only http:// or https:// allowed): {endpoint_url}")
+        if timeout <= 0 or timeout > 120:
+            raise ValueError("timeout must be between 1 and 120 seconds")
         self.endpoint_url = endpoint_url
         self.name = endpoint_url
         self.timeout = timeout

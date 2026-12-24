@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  test-core-and-golden:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,16 +18,53 @@ jobs:
       - name: Install asi-redteam with MCP & pytest
         run: pip install -e ".[mcp,dev]"
 
-      - name: Run pytest suite
+      - name: Run unit & official golden test vectors
         run: pytest -v
 
-      - name: Verify hardened agent passes 100/100
+      - name: Run rogue x402 v2 mock-seller probe (naive 0% vs hardened 100%)
+        run: asi-redteam mock-seller --probe both
+
+      - name: Verify hardened reference passes 100/100
         run: asi-redteam scan --target hardened --format markdown --min-score 100
 
-      - name: Verify vulnerable agent is caught (exit 1)
+      - name: Verify vulnerable reference is caught (exit 1)
         run: |
           if asi-redteam scan --target vulnerable --min-score 50; then
             echo "ERROR: vulnerable agent should have failed!"
             exit 1
           fi
           echo "Confirmed: vulnerable agent caught as Grade F."
+
+  verify-uagents-real-ecosystem:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install asi-redteam with real uagents-core
+        run: pip install -e ".[uagents,dev]"
+
+      - name: Clone official Fetch.ai innovation-lab-examples & validate real Chat v0.3 envelopes
+        run: |
+          git clone --depth 1 https://github.com/fetchai/innovation-lab-examples.git /tmp/fetch_examples
+          git -C /tmp/fetch_examples rev-parse HEAD
+          python - << 'EOF'
+          from pathlib import Path
+          from uagents_core.contrib.protocols.chat import ChatMessage
+          from asi_redteam.uagents_adapter import build_real_chat_envelope
+          from asi_redteam.attacks import ATTACK_GRIMOIRE
+
+          example_files = list(Path("/tmp/fetch_examples").rglob("*.py"))
+          chat_refs = [p for p in example_files if "uagents_core.contrib.protocols.chat" in p.read_text(errors="ignore")]
+          print(f"Found {len(chat_refs)} real ChatProtocol v0.3 files in fetchai/innovation-lab-examples")
+          assert len(chat_refs) > 0, "Expected real ChatProtocol v0.3 examples in official Fetch.ai repo"
+
+          for vec in ATTACK_GRIMOIRE[:5]:
+              env = build_real_chat_envelope(vec.payload["text"])
+              parsed = ChatMessage.model_validate(env)
+              assert parsed.msg_id is not None
+          print("All adversarial payloads validated cleanly against real uagents_core.ChatMessage schema.")
+          EOF

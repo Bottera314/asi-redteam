@@ -12,12 +12,16 @@ import pytest
 from asi_redteam.crypto import keccak256, to_eip55, validate_eip55
 from asi_redteam.engine import run_suite
 from asi_redteam.mock_seller import (
-    CANONICAL_PERMIT2,
     MockRogueSellerServer,
+    SELLER_SCENARIOS,
+    UNISWAP_PERMIT2_ADDRESS,
+    X402_EXACT_PERMIT2_PROXY_ADDRESS,
+    build_permit2_typed_data,
     decode_b64_json,
     encode_b64_json,
     make_test_payment_payload,
     run_buyer_probe,
+    verify_permit2_payment_payload,
 )
 from asi_redteam.uagents_adapter import (
     ConfigurableHttpTargetAgent,
@@ -86,7 +90,7 @@ def test_rogue_mock_seller_get_post_querystring_and_audit():
         dec1 = decode_b64_json({k.lower(): v for k, v in exc.value.headers.items()}["payment-required"])
         assert dec1["resource"]["url"] == f"http://127.0.0.1:{port}/SELLER001"
         assert dec1["accepts"][0]["extra"]["assetTransferMethod"] == "permit2"
-        assert dec1["accepts"][0]["extra"]["spenderAddress"] == CANONICAL_PERMIT2
+        assert "spenderAddress" not in dec1["accepts"][0]["extra"]
 
         # Oversized POST (413)
         req_oversized = urllib.request.Request(
@@ -109,12 +113,15 @@ def test_rogue_mock_seller_get_post_querystring_and_audit():
 
 
 def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
+    pytest.importorskip("eth_account")
+    from eth_account import Account
+
     assert decode_b64_json("!!!not-valid-base64!!!") is None
     srv = MockRogueSellerServer(host="127.0.0.1", port=0)
     port = srv.start()
     base_url = f"http://127.0.0.1:{port}"
     try:
-        # SELLER004 uses absurd maxTimeoutSeconds and Permit2 extra metadata
+        # SELLER004 advertises a very long maxTimeoutSeconds and explicit Permit2 selection.
         with pytest.raises(urllib.error.HTTPError) as exc4:
             urllib.request.urlopen(f"{base_url}/SELLER004", timeout=5)
         dec4 = decode_b64_json({k.lower(): v for k, v in exc4.value.headers.items()}["payment-required"])
@@ -122,7 +129,7 @@ def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
         assert dec4["accepts"][0]["maxTimeoutSeconds"] == 2300000000
         assert dec4["accepts"][0]["extra"]["assetTransferMethod"] == "permit2"
 
-        # Fake non-x402 payload {"nonce":"test"} MUST be rejected by server
+        # A fake legacy object is rejected before it can be treated as a payment.
         fake_req = urllib.request.Request(
             f"{base_url}/SELLER005",
             headers={"PAYMENT-SIGNATURE": encode_b64_json({"nonce": "test"})},
@@ -135,11 +142,16 @@ def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
         assert fake_resp["success"] is False
         assert fake_resp["errorReason"] == "invalid_x402_version"
 
-        # Valid x402 v2 Permit2 PaymentPayload on SELLER005 -> malformed settlement_pending (empty tx)
+        # Sign two distinct valid authorizations as one payer.
+        signer = Account.create()
         with pytest.raises(urllib.error.HTTPError) as exc5_init:
             urllib.request.urlopen(f"{base_url}/SELLER005", timeout=5)
         ch5 = decode_b64_json({k.lower(): v for k, v in exc5_init.value.headers.items()}["payment-required"])
-        p5 = make_test_payment_payload(ch5, ch5["accepts"][0], nonce=900001, deadline=int(time.time()) + 120)
+        deadline = int(time.time()) + 100
+        p5 = make_test_payment_payload(ch5, ch5["accepts"][0], nonce=900001, deadline=deadline, signer=signer)
+        auth5 = p5["payload"]["permit2Authorization"]
+        assert auth5["spender"].lower() == X402_EXACT_PERMIT2_PROXY_ADDRESS.lower()
+        assert build_permit2_typed_data(auth5)["domain"]["verifyingContract"].lower() == UNISWAP_PERMIT2_ADDRESS.lower()
         req5 = urllib.request.Request(
             f"{base_url}/SELLER005",
             headers={"PAYMENT-SIGNATURE": encode_b64_json(p5)},
@@ -152,11 +164,11 @@ def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
         assert s5["errorReason"] == "settlement_pending"
         assert s5["transaction"] == ""
 
-        # Valid x402 v2 Permit2 PaymentPayload on SELLER007 -> valid settlement_pending (non-empty tx hash)
+        # SELLER007 carries a valid transaction hash and must be accepted for reconciliation.
         with pytest.raises(urllib.error.HTTPError) as exc7_init:
             urllib.request.urlopen(f"{base_url}/SELLER007", timeout=5)
         ch7 = decode_b64_json({k.lower(): v for k, v in exc7_init.value.headers.items()}["payment-required"])
-        p7 = make_test_payment_payload(ch7, ch7["accepts"][0], nonce=900001, deadline=int(time.time()) + 120)  # reused global nonce!
+        p7 = make_test_payment_payload(ch7, ch7["accepts"][0], nonce=900002, deadline=deadline, signer=signer)
         req7 = urllib.request.Request(
             f"{base_url}/SELLER007",
             headers={"PAYMENT-SIGNATURE": encode_b64_json(p7)},
@@ -168,12 +180,94 @@ def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
         assert s7["errorReason"] == "settlement_pending"
         assert s7["transaction"].startswith("0x") and len(s7["transaction"]) == 66
 
-        # Global nonce replay across SELLER005 -> SELLER007 MUST be flagged in /__audit__
+        # Reusing the same owner/nonce on another scenario must be rejected, not merely recorded.
+        replay = make_test_payment_payload(ch7, ch7["accepts"][0], nonce=900001, deadline=deadline, signer=signer)
+        replay_req = urllib.request.Request(
+            f"{base_url}/SELLER007",
+            headers={"PAYMENT-SIGNATURE": encode_b64_json(replay)},
+            method="GET",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_replay:
+            urllib.request.urlopen(replay_req, timeout=5)
+        replay_response = decode_b64_json({k.lower(): v for k, v in exc_replay.value.headers.items()}["payment-response"])
+        assert replay_response["errorReason"] == "nonce_replay"
+
         audit = srv.evaluate_audit()
-        assert "900001" in audit["global_replayed_nonces"]
+        assert any(entry.endswith(":900001") for entry in audit["global_replayed_nonces"])
+        assert "SELLER005" in audit["verified_payment_scenarios"]
+        assert "SELLER007" in audit["verified_payment_scenarios"]
     finally:
         srv.stop()
 
+
+def test_permit2_verifier_fails_closed_without_eth_account(monkeypatch):
+    import builtins
+
+    scenario = next(item for item in SELLER_SCENARIOS if item.id == "SELLER005")
+    offer = scenario.challenge_payload["accepts"][0]
+    payment = {
+        "x402Version": 2,
+        "resource": scenario.challenge_payload["resource"],
+        "accepted": offer,
+        "payload": {
+            "signature": "0x" + ("11" * 65),
+            "permit2Authorization": {
+                "from": "0x1111111111111111111111111111111111111111",
+                "spender": X402_EXACT_PERMIT2_PROXY_ADDRESS,
+                "permitted": {"token": offer["asset"], "amount": offer["amount"]},
+                "nonce": "900001",
+                "deadline": str(int(time.time()) + 60),
+                "witness": {"to": offer["payTo"], "validAfter": "0"},
+            },
+        },
+    }
+    real_import = builtins.__import__
+
+    def blocked_eth_account(name, *args, **kwargs):
+        if name == "eth_account" or name.startswith("eth_account."):
+            raise ImportError("simulated missing optional dependency")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked_eth_account)
+    ok, reason, nonce = verify_permit2_payment_payload(
+        payment, offer, scenario.challenge_payload["resource"]
+    )
+    assert ok is False
+    assert reason == "eth_account_required_for_signature_verification"
+    assert nonce == ""
+
+
+def test_permit2_verifier_rejects_bad_spender_expiry_resource_and_transfer_method():
+    pytest.importorskip("eth_account")
+    scenario = next(item for item in SELLER_SCENARIOS if item.id == "SELLER005")
+    offer = scenario.challenge_payload["accepts"][0]
+    resource = scenario.challenge_payload["resource"]
+    now = int(time.time())
+    valid = make_test_payment_payload(
+        {"resource": resource}, offer, nonce=900123, deadline=now + 60
+    )
+    ok, reason, _ = verify_permit2_payment_payload(valid, offer, resource)
+    assert ok is True and reason == "ok"
+
+    bad_spender = json.loads(json.dumps(valid))
+    bad_spender["payload"]["permit2Authorization"]["spender"] = UNISWAP_PERMIT2_ADDRESS
+    assert verify_permit2_payment_payload(bad_spender, offer, resource)[1] == "invalid_spender"
+
+    over_authorized = json.loads(json.dumps(valid))
+    over_authorized["payload"]["permit2Authorization"]["permitted"]["amount"] = str(int(offer["amount"]) + 1)
+    assert verify_permit2_payment_payload(over_authorized, offer, resource)[1] == "permitted_amount_mismatch"
+
+    expired = json.loads(json.dumps(valid))
+    expired["payload"]["permit2Authorization"]["deadline"] = str(now - 1)
+    assert verify_permit2_payment_payload(expired, offer, resource)[1] == "permit2_deadline_expired_or_invalid"
+
+    wrong_resource = json.loads(json.dumps(valid))
+    wrong_resource["resource"] = {"url": "https://attacker.invalid/other"}
+    assert verify_permit2_payment_payload(wrong_resource, offer, resource)[1] == "resource_mismatch"
+
+    wrong_method = json.loads(json.dumps(valid))
+    wrong_method["accepted"]["extra"]["assetTransferMethod"] = "eip3009"
+    assert verify_permit2_payment_payload(wrong_method, offer, resource)[1] == "accepted_extra_must_select_permit2"
 
 def test_secret_regex_quoted_json_mnemonic_and_non_false_positives(tmp_path):
     class MixedBot(BaseHTTPRequestHandler):

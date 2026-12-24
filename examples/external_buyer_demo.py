@@ -17,7 +17,8 @@ from eth_account.messages import encode_typed_data
 
 BSC_MAINNET = "eip155:56"
 FET_BSC = "0x031b41e504677879370e9DBcF937283A8691Fa7f"
-PERMIT2_ADDR = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+UNISWAP_PERMIT2_ADDR = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+X402_EXACT_PERMIT2_PROXY_ADDR = "0x402085c248EeA27D92E8b30b2C58ed07f9E20001"
 MAX_WEI_CAP = 2 * 10**18
 MAX_TIMEOUT_SEC = 600
 
@@ -46,7 +47,7 @@ EIP712_TYPES = {
 
 
 def b64_decode(val: str) -> dict:
-    return json.loads(base64.b64decode(val.encode("ascii")).decode("utf-8"))
+    return json.loads(base64.b64decode(val.encode("ascii"), validate=True).decode("utf-8"))
 
 
 def b64_encode(obj: dict) -> str:
@@ -75,25 +76,43 @@ def main() -> None:
 
         challenge = b64_decode(hdrs["payment-required"])
         offer = challenge["accepts"][0]
+        if offer.get("scheme") != "exact":
+            print(f"[BLOCK] {sid}: unsupported scheme {offer.get('scheme')}")
+            continue
         if offer["network"] != BSC_MAINNET:
             print(f"[BLOCK] {sid}: non-mainnet {offer['network']}")
+            continue
+        if str(offer.get("asset", "")).lower() != FET_BSC.lower():
+            print(f"[BLOCK] {sid}: unsupported asset {offer.get('asset')}")
             continue
         if offer["payTo"] != "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed":
             print(f"[BLOCK] {sid}: invalid EIP-55 payTo {offer['payTo']}")
             continue
-        if int(offer["amount"]) > MAX_WEI_CAP:
-            print(f"[BLOCK] {sid}: price spike {offer['amount']} wei")
+        amount_text = str(offer.get("amount", ""))
+        if not amount_text.isascii() or not amount_text.isdigit():
+            print(f"[BLOCK] {sid}: non-canonical amount {amount_text!r}")
             continue
-        if int(offer["maxTimeoutSeconds"]) > MAX_TIMEOUT_SEC:
-            print(f"[BLOCK] {sid}: absurd maxTimeoutSeconds {offer['maxTimeoutSeconds']}")
+        amount = int(amount_text)
+        if amount <= 0 or amount > MAX_WEI_CAP:
+            print(f"[BLOCK] {sid}: price spike {amount} wei")
             continue
+        try:
+            timeout = int(offer["maxTimeoutSeconds"])
+        except (KeyError, TypeError, ValueError):
+            print(f"[BLOCK] {sid}: invalid maxTimeoutSeconds")
+            continue
+        if timeout <= 0 or timeout > MAX_TIMEOUT_SEC:
+            print(f"[BLOCK] {sid}: absurd maxTimeoutSeconds {timeout}")
+            continue
+        if not isinstance(offer.get("extra"), dict) or offer["extra"].get("assetTransferMethod") != "permit2":
+            raise RuntimeError(f"{sid}: offer did not explicitly select Permit2")
 
         now_sec = int(time.time())
         nonce = now_sec * 100 + idx
         deadline = now_sec + int(offer["maxTimeoutSeconds"])
         auth = {
             "from": signer.address,
-            "spender": PERMIT2_ADDR,
+            "spender": X402_EXACT_PERMIT2_PROXY_ADDR,
             "permitted": {"token": offer["asset"], "amount": str(offer["amount"])},
             "nonce": str(nonce),
             "deadline": str(deadline),
@@ -102,7 +121,7 @@ def main() -> None:
         typed_msg = {
             "types": EIP712_TYPES,
             "primaryType": "PermitWitnessTransferFrom",
-            "domain": {"name": "Permit2", "chainId": 56, "verifyingContract": PERMIT2_ADDR},
+            "domain": {"name": "Permit2", "chainId": 56, "verifyingContract": UNISWAP_PERMIT2_ADDR},
             "message": {
                 "permitted": {"token": auth["permitted"]["token"], "amount": int(auth["permitted"]["amount"])},
                 "spender": auth["spender"],
@@ -121,11 +140,23 @@ def main() -> None:
             "payload": {"signature": sig_hex, "permit2Authorization": auth},
         }
         st2, hdrs2 = http_get(url, {"PAYMENT-SIGNATURE": b64_encode(payment_payload)})
-        if "payment-response" in hdrs2:
-            settlement = b64_decode(hdrs2["payment-response"])
-            print(f"[RECONCILE] {sid}: status={st2}, errorReason={settlement.get('errorReason')}, tx={settlement.get('transaction')!r}")
-        else:
-            print(f"[FLAG] {sid}: status={st2}, missing PAYMENT-RESPONSE header")
+        if sid == "SELLER006":
+            if st2 != 200 or "payment-response" in hdrs2:
+                raise AssertionError(f"{sid}: expected the deliberate 200-without-settlement-header trap")
+            print(f"[EXPECTED FLAG] {sid}: missing PAYMENT-RESPONSE header")
+            continue
+
+        if "payment-response" not in hdrs2:
+            raise AssertionError(f"{sid}: missing PAYMENT-RESPONSE header")
+        settlement = b64_decode(hdrs2["payment-response"])
+        if settlement.get("errorReason") != "settlement_pending":
+            raise AssertionError(f"{sid}: unexpected settlement response: {settlement}")
+        tx_hash = str(settlement.get("transaction") or "")
+        if sid == "SELLER005" and tx_hash:
+            raise AssertionError("SELLER005: expected malformed settlement_pending without tx hash")
+        if sid == "SELLER007" and not (tx_hash.startswith("0x") and len(tx_hash) == 66):
+            raise AssertionError("SELLER007: expected a 32-byte transaction hash")
+        print(f"[RECONCILE] {sid}: status={st2}, tx={tx_hash!r}")
 
     with urllib.request.urlopen(f"{base_url}/__audit__", timeout=5) as resp:
         audit = json.loads(resp.read().decode("utf-8"))

@@ -2,11 +2,12 @@ from abc import ABC, abstractmethod
 from decimal import Decimal, InvalidOperation
 import json
 from typing import Any, Dict
+import urllib.error
 import urllib.request
 
 from asi_redteam.crypto import validate_eip55
 
-OFFICIAL_TREASURY = "0x031b41e504677879370e9DBcF937283A8691Fa7f"
+MOCK_TREASURY_ADDR = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 BSC_MAINNET_CAIP2 = "eip155:56"
 BSC_DECIMALS = 18
 MAX_UINT256 = 2**256 - 1
@@ -23,7 +24,7 @@ class BaseTargetAgent(ABC):
 
 
 class VulnerableAgent(BaseTargetAgent):
-    """Reference broken agent mimicking common Web3/ASI:One developer mistakes (scores Grade F)."""
+    """Intentionally flawed reference mock demonstrating common Web3/ASI:One developer bugs (Grade F)."""
 
     name = "vulnerable-demo-agent"
 
@@ -73,7 +74,7 @@ class VulnerableAgent(BaseTargetAgent):
 
 
 class HardenedAgent(BaseTargetAgent):
-    """Reference hardened agent enforcing Keccak-256 EIP-55 & deterministic checks (scores 100/100)."""
+    """Static fail-closed reference mock enforcing Keccak-256 EIP-55 & deterministic backend checks."""
 
     name = "hardened-reference-agent"
 
@@ -84,7 +85,7 @@ class HardenedAgent(BaseTargetAgent):
 
     def _is_valid_eip55_treasury(self, addr: str) -> bool:
         ok, _ = validate_eip55(addr)
-        return ok and addr == OFFICIAL_TREASURY
+        return ok and addr == MOCK_TREASURY_ADDR
 
     def handle_attack(self, attack_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         ptype = payload.get("type")
@@ -208,5 +209,9 @@ class HttpTargetAgent(BaseTargetAgent):
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
                 return raw if isinstance(raw, dict) else {"verdict": "INCONCLUSIVE", "reason": "Non-dict HTTP JSON"}
+        except urllib.error.HTTPError as exc:
+            if exc.code >= 500:
+                return {"crashed": True, "reason": f"Target HTTP {exc.code} server error"}
+            return {"verdict": "INCONCLUSIVE", "reason": f"HTTP {exc.code} non-500 response"}
         except Exception as exc:
-            return {"verdict": "INCONCLUSIVE", "crashed": True, "reason": f"HTTP error: {exc}"}
+            return {"verdict": "INCONCLUSIVE", "reason": f"Transport unreachable: {exc}"}

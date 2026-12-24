@@ -25,6 +25,10 @@ inputs:
     description: "Minimum security score (0-100) required to pass"
     required: false
     default: "80"
+  install-uagents:
+    description: "Install optional uagents-core support ('true' or 'false')"
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
@@ -36,22 +40,37 @@ runs:
 
     - name: Install asi-redteam
       shell: bash
-      run: pip install "${{ github.action_path }}"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INSTALL_UAGENTS: ${{ inputs.install-uagents }}
+      run: |
+        if [ "$INSTALL_UAGENTS" = "true" ]; then
+          pip install "${ACTION_PATH}[uagents]"
+        else
+          pip install "${ACTION_PATH}"
+        fi
 
     - name: Execute asi-redteam
       shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_TARGET_CONFIG: ${{ inputs.target-config }}
+        INPUT_CATEGORY: ${{ inputs.category }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_MIN_SCORE: ${{ inputs.min-score }}
       run: |
-        if [ "${{ inputs.command }}" = "mock-seller" ]; then
+        if [ "$INPUT_COMMAND" = "mock-seller" ]; then
           asi-redteam mock-seller --probe both
         else
-          CMD=(asi-redteam scan --format "${{ inputs.format }}" --min-score "${{ inputs.min-score }}")
-          if [ -n "${{ inputs.target-config }}" ]; then
-            CMD+=(--target-config "${{ inputs.target-config }}")
+          CMD=(asi-redteam scan --format "$INPUT_FORMAT" --min-score "$INPUT_MIN_SCORE")
+          if [ -n "$INPUT_TARGET_CONFIG" ]; then
+            CMD+=(--target-config "$INPUT_TARGET_CONFIG")
           else
-            CMD+=(--target "${{ inputs.target }}")
+            CMD+=(--target "$INPUT_TARGET")
           fi
-          if [ -n "${{ inputs.category }}" ]; then
-            CMD+=(--category "${{ inputs.category }}")
+          if [ -n "$INPUT_CATEGORY" ]; then
+            CMD+=(--category "$INPUT_CATEGORY")
           fi
           "${CMD[@]}"
         fi

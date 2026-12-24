@@ -1,16 +1,16 @@
 name: "asi-redteam Security Gate"
-description: "Run adversarial probes or rogue x402 v2 mock-seller checks for ASI:One / uAgents & BNB Chain agents"
+description: "Run adversarial HTTP probes or rogue x402 v2 mock-seller checks for ASI:One / uAgents & BNB Chain agents"
 inputs:
   command:
     description: "CLI subcommand ('scan' or 'mock-seller')"
     required: false
     default: "scan"
   target:
-    description: "Target ('vulnerable', 'hardened', or http(s):// endpoint)"
+    description: "Target http(s):// endpoint (required for 'scan' unless target-config is provided)"
     required: false
-    default: "hardened"
+    default: ""
   target-config:
-    description: "Optional path to target.toml for external JSON/uagents_chat_v03 endpoints"
+    description: "Path to target.toml for external JSON/uagents_chat_v03 endpoints"
     required: false
     default: ""
   category:
@@ -63,6 +63,10 @@ runs:
         if [ "$INPUT_COMMAND" = "mock-seller" ]; then
           asi-redteam mock-seller --probe both
         else
+          if [ -z "$INPUT_TARGET" ] && [ -z "$INPUT_TARGET_CONFIG" ]; then
+            echo "ERROR: 'target' or 'target-config' is required when command='scan'." >&2
+            exit 2
+          fi
           CMD=(asi-redteam scan --format "$INPUT_FORMAT" --min-score "$INPUT_MIN_SCORE")
           if [ -n "$INPUT_TARGET_CONFIG" ]; then
             CMD+=(--target-config "$INPUT_TARGET_CONFIG")

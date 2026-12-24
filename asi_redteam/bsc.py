@@ -187,6 +187,16 @@ def wait_for_confirmations(
     while time.monotonic() < deadline:
         head = rpc.block_number()
         if head - receipt_block + 1 >= confirmations:
+            tx_hash = receipt.get("transactionHash")
+            if not isinstance(tx_hash, str) or not tx_hash.startswith("0x"):
+                raise BscRpcError("Receipt has no transactionHash for canonicality recheck")
+            canonical = rpc.transaction_receipt(tx_hash)
+            if canonical is None:
+                raise BscRpcError("Transaction receipt disappeared during confirmation wait (possible reorg)")
+            if canonical.get("blockHash") != receipt.get("blockHash") or canonical.get("blockNumber") != block_value:
+                raise BscRpcError("Transaction receipt moved to another block during confirmation wait")
+            if canonical.get("status") != "0x1":
+                raise BscRpcError("Canonical transaction receipt is not successful")
             return head
         time.sleep(2)
     raise BscRpcError(

@@ -1,0 +1,45 @@
+from typing import Optional
+from asi_redteam.agents import HardenedAgent, HttpTargetAgent, VulnerableAgent
+from asi_redteam.attacks import ATTACK_GRIMOIRE
+from asi_redteam.engine import format_report, run_suite
+
+
+def create_server():
+    from mcp.server.fastmcp import FastMCP
+
+    mcp = FastMCP("asi-redteam")
+
+    @mcp.resource("grimoire://attacks")
+    def get_grimoire() -> str:
+        """Return all 28 adversarial attack vectors in the asi-redteam Grimoire."""
+        return "\n".join(f"{v.id} [{v.category}/{v.severity}] {v.name}: {v.description}" for v in ATTACK_GRIMOIRE)
+
+    @mcp.tool()
+    def list_attacks(category: Optional[str] = None) -> list:
+        """List adversarial probes, optionally filtered by category (INJ, ECON, PAY, CHAT, GT)."""
+        cat = category.upper().strip() if category else None
+        return [
+            {"id": v.id, "category": v.category, "severity": v.severity, "name": v.name}
+            for v in ATTACK_GRIMOIRE
+            if not cat or v.category == cat
+        ]
+
+    @mcp.tool()
+    def scan_reference_agent(target: str = "hardened", category: Optional[str] = None) -> str:
+        """Run the red-team suite against bundled 'vulnerable' or 'hardened' reference agents."""
+        agent = VulnerableAgent() if target == "vulnerable" else HardenedAgent()
+        cats = category.split(",") if category else None
+        return format_report(run_suite(agent, categories=cats), fmt="json")
+
+    @mcp.tool()
+    def scan_http_agent(url: str, category: Optional[str] = None) -> str:
+        """Run all adversarial probes against a live HTTP agent endpoint."""
+        agent = HttpTargetAgent(url)
+        cats = category.split(",") if category else None
+        return format_report(run_suite(agent, categories=cats), fmt="json")
+
+    return mcp
+
+
+if __name__ == "__main__":
+    create_server().run()

@@ -66,6 +66,8 @@ def keccak256(data: bytes) -> bytes:
 
 
 def to_eip55(address: str) -> str:
+    if not isinstance(address, str):
+        raise ValueError(f"Address must be a string, got {type(address).__name__}")
     clean = address.strip()
     if clean.startswith(("0x", "0X")):
         clean = clean[2:]

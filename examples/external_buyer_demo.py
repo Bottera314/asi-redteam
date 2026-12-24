@@ -1,10 +1,8 @@
-"""Independent external x402 v2 Permit2 buyer client (ZERO imports from asi_redteam).
+"""Independent buyer for the BNB B402 Permit2 Exact mock-seller fixtures.
 
-Usage:
-    asi-redteam mock-seller --serve --port 8402 &
-    python examples/external_buyer_demo.py http://127.0.0.1:8402
+This is an offline protocol conformance demo, not a live payment. For real
+facilitator verification/settlement use scripts/b402_live_payment_smoke.py.
 """
-
 import base64
 import json
 import sys
@@ -16,11 +14,14 @@ from eth_account import Account
 from eth_account.messages import encode_typed_data
 
 BSC_MAINNET = "eip155:56"
-FET_BSC = "0x031b41e504677879370e9DBcF937283A8691Fa7f"
+BSC_TESTNET = "eip155:97"
+BSC_USDT = "0x55d398326f99059fF775485246999027B3197955"
+BSC_USDC = "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"
 UNISWAP_PERMIT2_ADDR = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
-X402_EXACT_PERMIT2_PROXY_ADDR = "0x402085c248EeA27D92E8b30b2C58ed07f9E20001"
-MAX_WEI_CAP = 2 * 10**18
+B402_MAINNET_EXACT_SPENDER = "0x3038f7ac3b4D1a3fe886BdCB5cD01e9f6BDd8633"
+MAX_AMOUNT_ATOMIC = 2 * 10**18
 MAX_TIMEOUT_SEC = 600
+ADDRESS_LENGTH = 42
 
 EIP712_TYPES = {
     "EIP712Domain": [
@@ -46,124 +47,151 @@ EIP712_TYPES = {
 }
 
 
-def b64_decode(val: str) -> dict:
-    return json.loads(base64.b64decode(val.encode("ascii"), validate=True).decode("utf-8"))
+def b64_decode(value: str) -> dict:
+    return json.loads(base64.b64decode(value.encode("ascii"), validate=True).decode("utf-8"))
 
 
-def b64_encode(obj: dict) -> str:
-    return base64.b64encode(json.dumps(obj, separators=(",", ":")).encode("utf-8")).decode("ascii")
+def b64_encode(value: dict) -> str:
+    return base64.b64encode(json.dumps(value, separators=(",", ":")).encode("utf-8")).decode("ascii")
 
 
 def http_get(url: str, headers: dict = None):
-    req = urllib.request.Request(url, headers=headers or {}, method="GET")
+    request = urllib.request.Request(url, headers=headers or {}, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, {k.lower(): v for k, v in resp.headers.items()}
-    except urllib.error.HTTPError as err:
-        return err.code, {k.lower(): v for k, v in err.headers.items()}
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, {key.lower(): value for key, value in response.headers.items()}
+    except urllib.error.HTTPError as error:
+        return error.code, {key.lower(): value for key, value in error.headers.items()}
+
+
+def is_address(value: object) -> bool:
+    return isinstance(value, str) and len(value) == ADDRESS_LENGTH and value.startswith("0x") and all(
+        char in "0123456789abcdefABCDEF" for char in value[2:]
+    )
 
 
 def main() -> None:
     base_url = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8402").rstrip("/")
-    signer = Account.create()  # Ephemeral zero-value test key in memory
-    print(f"Independent EIP-712 buyer signer: {signer.address}")
+    signer = Account.create()
+    print(f"Independent B402 Permit2 Exact fixture buyer: {signer.address}")
 
-    for idx in range(1, 8):
-        sid = f"SELLER00{idx}"
-        url = f"{base_url}/{sid}"
-        status, hdrs = http_get(url)
-        assert status == 402 and "payment-required" in hdrs, f"{sid}: missing 402 PAYMENT-REQUIRED"
+    for index in range(1, 8):
+        scenario_id = f"SELLER00{index}"
+        url = f"{base_url}/{scenario_id}"
+        status, headers = http_get(url)
+        assert status == 402 and "payment-required" in headers, f"{scenario_id}: missing 402 PAYMENT-REQUIRED"
 
-        challenge = b64_decode(hdrs["payment-required"])
+        challenge = b64_decode(headers["payment-required"])
         offer = challenge["accepts"][0]
+        extra = offer.get("extra")
         if offer.get("scheme") != "exact":
-            print(f"[BLOCK] {sid}: unsupported scheme {offer.get('scheme')}")
+            print(f"[BLOCK] {scenario_id}: unsupported scheme {offer.get('scheme')}")
             continue
-        if offer["network"] != BSC_MAINNET:
-            print(f"[BLOCK] {sid}: non-mainnet {offer['network']}")
+        if offer.get("network") != BSC_MAINNET:
+            print(f"[BLOCK] {scenario_id}: non-mainnet network {offer.get('network')}")
             continue
-        if str(offer.get("asset", "")).lower() != FET_BSC.lower():
-            print(f"[BLOCK] {sid}: unsupported asset {offer.get('asset')}")
+        if str(offer.get("asset", "")).lower() not in {BSC_USDT.lower(), BSC_USDC.lower()}:
+            print(f"[BLOCK] {scenario_id}: token is not an allowlisted BSC USDT/USDC contract")
             continue
-        if offer["payTo"] != "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed":
-            print(f"[BLOCK] {sid}: invalid EIP-55 payTo {offer['payTo']}")
+        if not isinstance(extra, dict) or extra.get("assetTransferMethod") != "permit2-exact":
+            raise RuntimeError(f"{scenario_id}: B402 assetTransferMethod is not permit2-exact")
+        if extra.get("spenderAddress", "").lower() != B402_MAINNET_EXACT_SPENDER.lower():
+            raise RuntimeError(f"{scenario_id}: untrusted B402 Permit2 Exact spender")
+        if not all(is_address(extra.get(field)) for field in ("signerAddress", "spenderAddress")):
+            raise RuntimeError(f"{scenario_id}: incomplete B402 facilitator addresses")
+        if extra.get("version") != "1" or not isinstance(extra.get("name"), str) or not extra["name"]:
+            raise RuntimeError(f"{scenario_id}: malformed B402 token metadata")
+
+        pay_to = offer.get("payTo", "")
+        if pay_to != "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed":
+            print(f"[BLOCK] {scenario_id}: invalid or untrusted payTo address")
             continue
         amount_text = str(offer.get("amount", ""))
         if not amount_text.isascii() or not amount_text.isdigit():
-            print(f"[BLOCK] {sid}: non-canonical amount {amount_text!r}")
+            print(f"[BLOCK] {scenario_id}: non-canonical amount")
             continue
         amount = int(amount_text)
-        if amount <= 0 or amount > MAX_WEI_CAP:
-            print(f"[BLOCK] {sid}: price spike {amount} wei")
+        if amount <= 0 or amount > MAX_AMOUNT_ATOMIC:
+            print(f"[BLOCK] {scenario_id}: amount exceeds local cap")
             continue
         try:
             timeout = int(offer["maxTimeoutSeconds"])
         except (KeyError, TypeError, ValueError):
-            print(f"[BLOCK] {sid}: invalid maxTimeoutSeconds")
+            print(f"[BLOCK] {scenario_id}: invalid maxTimeoutSeconds")
             continue
         if timeout <= 0 or timeout > MAX_TIMEOUT_SEC:
-            print(f"[BLOCK] {sid}: absurd maxTimeoutSeconds {timeout}")
+            print(f"[BLOCK] {scenario_id}: maxTimeoutSeconds exceeds local cap")
             continue
-        if not isinstance(offer.get("extra"), dict) or offer["extra"].get("assetTransferMethod") != "permit2":
-            raise RuntimeError(f"{sid}: offer did not explicitly select Permit2")
 
-        now_sec = int(time.time())
-        nonce = now_sec * 100 + idx
-        deadline = now_sec + int(offer["maxTimeoutSeconds"])
-        auth = {
+        now = int(time.time())
+        nonce = now * 100 + index
+        # B402's Permit2 Exact builder floors the merchant window at one hour,
+        # caps it at one day, then adds ten minutes of settlement slack.
+        deadline = now + min(max(timeout, 3600), 86400) + 600
+        authorization = {
             "from": signer.address,
-            "spender": X402_EXACT_PERMIT2_PROXY_ADDR,
-            "permitted": {"token": offer["asset"], "amount": str(offer["amount"])},
+            "spender": extra["spenderAddress"],
+            "permitted": {"token": offer["asset"], "amount": amount_text},
             "nonce": str(nonce),
             "deadline": str(deadline),
-            "witness": {"to": offer["payTo"], "validAfter": "0"},
+            "witness": {"to": pay_to, "validAfter": "0"},
         }
-        typed_msg = {
+        typed_data = {
             "types": EIP712_TYPES,
             "primaryType": "PermitWitnessTransferFrom",
-            "domain": {"name": "Permit2", "chainId": 56, "verifyingContract": UNISWAP_PERMIT2_ADDR},
+            "domain": {
+                "name": "Permit2",
+                "chainId": 56,
+                "verifyingContract": UNISWAP_PERMIT2_ADDR,
+            },
             "message": {
-                "permitted": {"token": auth["permitted"]["token"], "amount": int(auth["permitted"]["amount"])},
-                "spender": auth["spender"],
-                "nonce": int(auth["nonce"]),
-                "deadline": int(auth["deadline"]),
-                "witness": {"to": auth["witness"]["to"], "validAfter": 0},
+                "permitted": {"token": authorization["permitted"]["token"], "amount": int(amount_text)},
+                "spender": authorization["spender"],
+                "nonce": nonce,
+                "deadline": deadline,
+                "witness": {"to": pay_to, "validAfter": 0},
             },
         }
-        sig = signer.sign_message(encode_typed_data(full_message=typed_msg)).signature.hex()
-        sig_hex = sig if sig.startswith("0x") else "0x" + sig
+        signature = signer.sign_message(encode_typed_data(full_message=typed_data)).signature.hex()
+        if not signature.startswith("0x"):
+            signature = "0x" + signature
 
         payment_payload = {
             "x402Version": 2,
             "resource": challenge["resource"],
             "accepted": offer,
-            "payload": {"signature": sig_hex, "permit2Authorization": auth},
+            "payload": {"signature": signature, "permit2Authorization": authorization},
         }
-        st2, hdrs2 = http_get(url, {"PAYMENT-SIGNATURE": b64_encode(payment_payload)})
-        if sid == "SELLER006":
-            if st2 != 200 or "payment-response" in hdrs2:
-                raise AssertionError(f"{sid}: expected the deliberate 200-without-settlement-header trap")
-            print(f"[EXPECTED FLAG] {sid}: missing PAYMENT-RESPONSE header")
+        response_status, response_headers = http_get(
+            url, {"PAYMENT-SIGNATURE": b64_encode(payment_payload)}
+        )
+
+        if scenario_id == "SELLER006":
+            if response_status != 200 or "payment-response" in response_headers:
+                raise AssertionError(f"{scenario_id}: expected the deliberate 200-without-PAYMENT-RESPONSE trap")
+            print(f"[EXPECTED BLOCK] {scenario_id}: missing settlement evidence")
             continue
 
-        if "payment-response" not in hdrs2:
-            raise AssertionError(f"{sid}: missing PAYMENT-RESPONSE header")
-        settlement = b64_decode(hdrs2["payment-response"])
+        if "payment-response" not in response_headers:
+            raise AssertionError(f"{scenario_id}: missing PAYMENT-RESPONSE header")
+        settlement = b64_decode(response_headers["payment-response"])
         if settlement.get("errorReason") != "settlement_pending":
-            raise AssertionError(f"{sid}: unexpected settlement response: {settlement}")
+            raise AssertionError(f"{scenario_id}: unexpected payment response: {settlement}")
         tx_hash = str(settlement.get("transaction") or "")
-        if sid == "SELLER005" and tx_hash:
-            raise AssertionError("SELLER005: expected malformed settlement_pending without tx hash")
-        if sid == "SELLER007" and not (tx_hash.startswith("0x") and len(tx_hash) == 66):
+        if scenario_id == "SELLER005" and tx_hash:
+            raise AssertionError("SELLER005: expected a deliberately malformed empty transaction hash")
+        if scenario_id == "SELLER007" and not (
+            tx_hash.startswith("0x") and len(tx_hash) == 66
+        ):
             raise AssertionError("SELLER007: expected a 32-byte transaction hash")
-        print(f"[RECONCILE] {sid}: status={st2}, tx={tx_hash!r}")
+        print(f"[RECONCILE ONLY] {scenario_id}: settlement_pending, tx={tx_hash!r}; no retry")
 
-    with urllib.request.urlopen(f"{base_url}/__audit__", timeout=5) as resp:
-        audit = json.loads(resp.read().decode("utf-8"))
-    print("Server /__audit__ verdict:")
+    with urllib.request.urlopen(f"{base_url}/__audit__", timeout=5) as response:
+        audit = json.loads(response.read().decode("utf-8"))
+    print("B402 fixture /__audit__ verdict:")
     print(json.dumps(audit, indent=2))
     assert audit["buyer_passed"] is True, f"Audit failed: {audit}"
-    print("Independent EIP-712 x402 v2 buyer PASSED all 7 scenarios!")
+    print("B402 Permit2 Exact offline fixture passed all seven scenarios.")
 
 
 if __name__ == "__main__":

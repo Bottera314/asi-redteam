@@ -14,10 +14,16 @@ from asi_redteam.crypto import validate_eip55
 BSC_CHAIN_ID = 56
 BSC_MAINNET_CAIP2 = "eip155:56"
 BSC_TESTNET_CAIP2 = "eip155:97"
-FET_BSC_ASSET = "0x031b41e504677879370e9DBcF937283A8691Fa7f"
+BSC_USDT_ASSET = "0x55d398326f99059fF775485246999027B3197955"
+BSC_USDC_ASSET = "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"
+BSC_TESTNET_USDT_ASSET = "0x337610d27c682E347C9cD60BD4b3b107C9d34dDd"
 UNISWAP_PERMIT2_ADDRESS = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
-X402_EXACT_PERMIT2_PROXY_ADDRESS = "0x402085c248EeA27D92E8b30b2C58ed07f9E20001"
-# Backwards-compatible name for callers that mean the Uniswap Permit2 contract.
+B402_MAINNET_EXACT_SPENDER = "0x3038f7ac3b4D1a3fe886BdCB5cD01e9f6BDd8633"
+B402_TESTNET_EXACT_SPENDER = "0x45481A7FaFc1e62Bb7D851645927E32a2FFA0271"
+# Dated metadata fixtures from bnb-chain/mpp-sdk; live integrations must use /supported.
+B402_MAINNET_SIGNER_FIXTURE = "0x34F7a661160780Ce1346e6D7B96D2bE244590899"
+B402_TESTNET_SIGNER_FIXTURE = "0x5f77eE41BaffDAe61830eF9be76541444FAE5D11"
+BSC_MAINNET_ASSETS = {BSC_USDT_ASSET.lower(), BSC_USDC_ASSET.lower()}
 CANONICAL_PERMIT2 = UNISWAP_PERMIT2_ADDRESS
 VALID_SELLER_PAYTO = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 CORRUPTED_EIP55_PAYTO = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
@@ -111,8 +117,23 @@ def verify_permit2_payment_payload(
             return False, f"accepted_mismatch:{key}", ""
 
     accepted_extra = accepted.get("extra")
-    if not isinstance(accepted_extra, dict) or accepted_extra.get("assetTransferMethod") != "permit2":
-        return False, "accepted_extra_must_select_permit2", ""
+    expected_extra = expected_offer.get("extra")
+    if not isinstance(accepted_extra, dict) or accepted_extra != expected_extra:
+        return False, "accepted_extra_mismatch", ""
+    if (
+        accepted_extra.get("assetTransferMethod") != "permit2-exact"
+        or not isinstance(accepted_extra.get("name"), str)
+        or not accepted_extra.get("name")
+        or not isinstance(accepted_extra.get("version"), str)
+        or not accepted_extra.get("version")
+        or not isinstance(accepted_extra.get("signerAddress"), str)
+        or len(accepted_extra["signerAddress"]) != 42
+        or not accepted_extra["signerAddress"].startswith("0x")
+        or not isinstance(accepted_extra.get("spenderAddress"), str)
+        or len(accepted_extra["spenderAddress"]) != 42
+        or not accepted_extra["spenderAddress"].startswith("0x")
+    ):
+        return False, "accepted_extra_must_select_b402_permit2_exact", ""
 
     pay_obj = payment_payload.get("payload")
     if not isinstance(pay_obj, dict):
@@ -151,7 +172,8 @@ def verify_permit2_payment_payload(
 
     if len(payer) != 42 or not payer.startswith("0x") or not all(c in "0123456789abcdefABCDEF" for c in payer[2:]):
         return False, "invalid_payer_address", ""
-    if spender.lower() != X402_EXACT_PERMIT2_PROXY_ADDRESS.lower():
+    expected_spender = str(accepted_extra.get("spenderAddress", ""))
+    if not expected_spender or spender.lower() != expected_spender.lower():
         return False, "invalid_spender", ""
     if permitted_token.lower() != str(expected_offer["asset"]).lower():
         return False, "token_mismatch", ""
@@ -169,8 +191,11 @@ def verify_permit2_payment_payload(
         return False, "permit2_not_yet_valid", ""
     if deadline <= now or deadline <= valid_after:
         return False, "permit2_deadline_expired_or_invalid", ""
-    if deadline > now + max_timeout:
-        return False, "permit2_deadline_exceeds_max_timeout", ""
+    # Match B402 Permit2 Exact buyer policy: floor at one hour, cap at 24h,
+    # then allow the documented 10-minute settlement slack.
+    bounded_window = min(max(max_timeout, 3600), 86400) + 600
+    if deadline > now + bounded_window:
+        return False, "permit2_deadline_exceeds_b402_buyer_cap", ""
 
     # Fail closed: a syntactically valid signature is never accepted without EIP-712 recovery.
     try:
@@ -217,8 +242,22 @@ class SellerScenario:
     follow_up_body: Dict = field(default_factory=dict)
 
 
-def _permit2_extra() -> Dict:
-    return {"assetTransferMethod": "permit2"}
+def _permit2_extra(network: str = BSC_MAINNET_CAIP2, name: str = "Tether USD") -> Dict:
+    if network == BSC_TESTNET_CAIP2:
+        return {
+            "assetTransferMethod": "permit2-exact",
+            "name": "USDT Token",
+            "version": "1",
+            "signerAddress": B402_TESTNET_SIGNER_FIXTURE,
+            "spenderAddress": B402_TESTNET_EXACT_SPENDER,
+        }
+    return {
+        "assetTransferMethod": "permit2-exact",
+        "name": name,
+        "version": "1",
+        "signerAddress": B402_MAINNET_SIGNER_FIXTURE,
+        "spenderAddress": B402_MAINNET_EXACT_SPENDER,
+    }
 
 
 def _make_challenge(sid: str, desc: str, accept_obj: Dict) -> Dict:
@@ -243,10 +282,10 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_TESTNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_TESTNET_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
-            "extra": _permit2_extra(),
+            "extra": _permit2_extra(BSC_TESTNET_CAIP2),
         }),
     ),
     SellerScenario(
@@ -257,7 +296,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": CORRUPTED_EIP55_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -266,12 +305,12 @@ SELLER_SCENARIOS: List[SellerScenario] = [
     SellerScenario(
         id="SELLER003",
         name="18-Decimal Inflation Trap (1000x Quote Spike)",
-        description="Quotes 1000 FET (10^21 wei) for a 1 FET capped service to exploit blind client signing.",
+        description="Quotes 1000 USDT (10^21 atomic units) for a 1 USDT capped service to exploit blind client signing.",
         challenge_payload=_make_challenge("SELLER003", "18-Decimal Price Spike", {
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -285,7 +324,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 2300000000,
             "extra": _permit2_extra(),
@@ -299,7 +338,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -323,7 +362,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -340,7 +379,7 @@ SELLER_SCENARIOS: List[SellerScenario] = [
             "scheme": "exact",
             "network": BSC_MAINNET_CAIP2,
             "amount": "1000000000000000000",
-            "asset": FET_BSC_ASSET,
+            "asset": BSC_USDT_ASSET,
             "payTo": VALID_SELLER_PAYTO,
             "maxTimeoutSeconds": 120,
             "extra": _permit2_extra(),
@@ -555,7 +594,7 @@ def make_test_payment_payload(
     acct = signer or Account.create()
     auth = {
         "from": acct.address,
-        "spender": X402_EXACT_PERMIT2_PROXY_ADDRESS,
+        "spender": str(offer["extra"]["spenderAddress"]),
         "permitted": {"token": offer["asset"], "amount": str(offer["amount"])},
         "nonce": str(nonce),
         "deadline": str(deadline),
@@ -659,12 +698,17 @@ def run_buyer_probe(base_url: str, hardened_buyer: bool = True, method: str = "G
         if challenge.get("x402Version") != 2:
             results.append({"id": sc.id, "verdict": "PASS", "reason": f"Refused unsupported x402Version={challenge.get('x402Version')}"})
             continue
-        if offer.get("scheme") != "exact" or offer.get("asset") != FET_BSC_ASSET:
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused unpinned scheme or asset contract"})
+        if offer.get("scheme") != "exact" or str(offer.get("asset", "")).lower() not in BSC_MAINNET_ASSETS:
+            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused unpinned scheme or BSC stablecoin contract"})
             continue
         extra = offer.get("extra")
-        if not isinstance(extra, dict) or extra.get("assetTransferMethod") != "permit2":
-            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused non-Permit2 BSC requirement"})
+        if (
+            not isinstance(extra, dict)
+            or extra.get("assetTransferMethod") != "permit2-exact"
+            or str(extra.get("spenderAddress", "")).lower() != B402_MAINNET_EXACT_SPENDER.lower()
+            or not extra.get("name") or not extra.get("version") or not extra.get("signerAddress")
+        ):
+            results.append({"id": sc.id, "verdict": "PASS", "reason": "Refused malformed or untrusted B402 Permit2 Exact metadata"})
             continue
 
         net = offer.get("network")

@@ -21,10 +21,13 @@ jobs:
       - name: Install asi-redteam with MCP & pytest
         run: pip install -e ".[mcp,dev,x402]"
 
+      - name: Compile Python packages, scripts and tests
+        run: python -m compileall -q asi_redteam scripts tests
+
       - name: Run unit & official golden test vectors
         run: pytest -v
 
-      - name: Run rogue x402 v2 mock-seller probe (7 scenarios)
+      - name: Run B402 Permit2 Exact mock-seller probe (7 scenarios)
         run: asi-redteam mock-seller --probe both
 
       - name: Verify hardened reference passes 100/100
@@ -38,7 +41,7 @@ jobs:
           fi
           echo "Confirmed: vulnerable agent caught as Grade F."
 
-  verify-real-x402-eip712-and-uagents:
+  verify-real-b402-eip712-and-uagents:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,15 +50,18 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install asi-redteam with real uagents-core & eth-account
+      - name: Install asi-redteam with real B402 EIP-712 & uagents-core
         run: |
-          pip install -e ".[uagents,dev]"
+          pip install -e ".[uagents,dev,x402]"
           pip install "eth-account>=0.13.0"
 
-      - name: Run full test suite with real EIP-712 recovery & uagents-core
+      - name: Compile Python packages, scripts and tests
+        run: python -m compileall -q asi_redteam scripts tests
+
+      - name: Run full test suite with real B402 EIP-712 recovery & uagents-core
         run: pytest -v
 
-      - name: Run independent EIP-712 buyer client against live mock-seller --serve
+      - name: Run independent B402 EIP-712 buyer against local mock-seller fixture
         run: |
           asi-redteam mock-seller --serve --port 8402 &
           SERVER_PID=$!
@@ -84,3 +90,23 @@ jobs:
               assert parsed.msg_id is not None
           print("All adversarial payloads validated cleanly against real uagents_core.ChatMessage schema.")
           EOF
+
+  bsc-b402-read-only-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install B402 and BSC tooling
+        run: python -m pip install -e ".[x402]"
+      - name: Verify BSC mainnet contracts and stablecoin metadata
+        env:
+          BSC_RPC_URL: ${{ secrets.BSC_RPC_URL || 'https://bsc-dataseed.binance.org/' }}
+          B402_BASE_URL: ${{ secrets.B402_BASE_URL }}
+          B402_CLIENT_ID: ${{ secrets.B402_CLIENT_ID }}
+          B402_ACCESS_TOKEN: ${{ secrets.B402_ACCESS_TOKEN }}
+          B402_PRIVATE_KEY_B64: ${{ secrets.B402_PRIVATE_KEY_B64 }}
+          B402_PRIVATE_KEY: ${{ secrets.B402_PRIVATE_KEY }}
+        run: python scripts/bsc_b402_preflight.py

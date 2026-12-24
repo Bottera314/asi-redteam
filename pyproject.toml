@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "asi-redteam"
 version = "0.2.0"
-description = "Dynamic adversarial red-teaming & stateful rogue x402 v2 mock-seller suite for ASI:One / uAgents & BNB Chain agents"
+description = "Dynamic adversarial red-teaming suite for ASI:One / uAgents and BNB B402 Permit2 Exact payment flows agents"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -17,7 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 mcp = ["mcp>=1.0.0"]
 uagents = ["uagents-core>=0.3.0"]
-x402 = ["x402>=2.0.0", "eth-account>=0.13.0"]
+x402 = ["x402>=2.0.0", "eth-account>=0.13.0", "pycryptodome>=3.20.0"]
 dev = ["pytest>=8.0.0"]
 
 [project.scripts]

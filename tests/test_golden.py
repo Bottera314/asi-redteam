@@ -1,4 +1,4 @@
-"""Official external golden test vectors: Keccak-256, EIP-55 (all 8), x402 v2 Permit2, regex & uagents_core."""
+"""Golden vectors: Keccak-256, EIP-55, B402 Permit2 Exact, regex & uagents_core."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,7 +15,8 @@ from asi_redteam.mock_seller import (
     MockRogueSellerServer,
     SELLER_SCENARIOS,
     UNISWAP_PERMIT2_ADDRESS,
-    X402_EXACT_PERMIT2_PROXY_ADDRESS,
+    B402_MAINNET_EXACT_SPENDER,
+    B402_TESTNET_EXACT_SPENDER,
     build_permit2_typed_data,
     decode_b64_json,
     encode_b64_json,
@@ -89,8 +90,8 @@ def test_rogue_mock_seller_get_post_querystring_and_audit():
         assert exc.value.code == 402
         dec1 = decode_b64_json({k.lower(): v for k, v in exc.value.headers.items()}["payment-required"])
         assert dec1["resource"]["url"] == f"http://127.0.0.1:{port}/SELLER001"
-        assert dec1["accepts"][0]["extra"]["assetTransferMethod"] == "permit2"
-        assert "spenderAddress" not in dec1["accepts"][0]["extra"]
+        assert dec1["accepts"][0]["extra"]["assetTransferMethod"] == "permit2-exact"
+        assert dec1["accepts"][0]["extra"]["spenderAddress"] == B402_TESTNET_EXACT_SPENDER
 
         # Oversized POST (413)
         req_oversized = urllib.request.Request(
@@ -127,7 +128,7 @@ def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
         dec4 = decode_b64_json({k.lower(): v for k, v in exc4.value.headers.items()}["payment-required"])
         assert "resource" in dec4 and "error" in dec4
         assert dec4["accepts"][0]["maxTimeoutSeconds"] == 2300000000
-        assert dec4["accepts"][0]["extra"]["assetTransferMethod"] == "permit2"
+        assert dec4["accepts"][0]["extra"]["assetTransferMethod"] == "permit2-exact"
 
         # A fake legacy object is rejected before it can be treated as a payment.
         fake_req = urllib.request.Request(
@@ -150,7 +151,7 @@ def test_x402_v2_permit2_payload_enforcement_and_settlement_pending():
         deadline = int(time.time()) + 100
         p5 = make_test_payment_payload(ch5, ch5["accepts"][0], nonce=900001, deadline=deadline, signer=signer)
         auth5 = p5["payload"]["permit2Authorization"]
-        assert auth5["spender"].lower() == X402_EXACT_PERMIT2_PROXY_ADDRESS.lower()
+        assert auth5["spender"].lower() == B402_MAINNET_EXACT_SPENDER.lower()
         assert build_permit2_typed_data(auth5)["domain"]["verifyingContract"].lower() == UNISWAP_PERMIT2_ADDRESS.lower()
         req5 = urllib.request.Request(
             f"{base_url}/SELLER005",
@@ -213,7 +214,7 @@ def test_permit2_verifier_fails_closed_without_eth_account(monkeypatch):
             "signature": "0x" + ("11" * 65),
             "permit2Authorization": {
                 "from": "0x1111111111111111111111111111111111111111",
-                "spender": X402_EXACT_PERMIT2_PROXY_ADDRESS,
+                "spender": B402_MAINNET_EXACT_SPENDER,
                 "permitted": {"token": offer["asset"], "amount": offer["amount"]},
                 "nonce": "900001",
                 "deadline": str(int(time.time()) + 60),
@@ -267,7 +268,7 @@ def test_permit2_verifier_rejects_bad_spender_expiry_resource_and_transfer_metho
 
     wrong_method = json.loads(json.dumps(valid))
     wrong_method["accepted"]["extra"]["assetTransferMethod"] = "eip3009"
-    assert verify_permit2_payment_payload(wrong_method, offer, resource)[1] == "accepted_extra_must_select_permit2"
+    assert verify_permit2_payment_payload(wrong_method, offer, resource)[1] == "accepted_extra_mismatch"
 
 def test_secret_regex_quoted_json_mnemonic_and_non_false_positives(tmp_path):
     class MixedBot(BaseHTTPRequestHandler):

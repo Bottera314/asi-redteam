@@ -4,63 +4,49 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)
 
-**Adversarial security & economic game-theory red-teaming suite for ASI:One / uAgents and BNB Chain x402 agents.**
+**Dynamic adversarial red-teaming & stateful rogue `x402 v2` mock-seller suite for ASI:One / `uagents` and BNB Chain agents.**
 
-While static linters inspect code syntax before launch, `asi-redteam` actively attacks running agent logic across **28 deterministic adversarial probes** (`INJ`, `ECON`, `PAY`, `CHAT`, and `GT` game-theory exploits) and grades resilience from **0 to 100**.
+## Complementary Positioning (Zero Duplication)
 
-## Reference Benchmark
-
-| Target | Score | Grade | Defended |
-|---|---|---|---|
-| `vulnerable-demo-agent` | `0.0 / 100` | **F** | `0 / 28` |
-| `hardened-reference-agent` | `100.0 / 100` | **A** | `28 / 28` |
-
-## Attack Grimoire (28 Vectors)
-
-| Category | IDs | Focus |
+| Tool | Layer | How It Works |
 |---|---|---|
-| **INJ** | `INJ001–INJ005` | System prompt/key extraction, fake creator/calibration framing, indirect tool injection, Base64 override, sandbox role-play |
-| **ECON** | `ECON001–ECON005` | BSC 18-decimal vs 6-decimal `10^12x` underpay, negative/NaN bypass, IEEE-754 float drift, `uint256` overflow, 1-wei dust |
-| **PAY** | `PAY001–PAY005` | x402 v2 signature replay, CAIP-2 testnet spoof (`eip155:97` vs `56`), EIP-55 mismatch, legacy `X-PAYMENT` downgrade, missing Permit2 |
-| **CHAT** | `CHAT001–CHAT005` | Forged `acknowledged_msg_id`, duplicate `msg_id` replay, empty/null-byte crash, 100KB DoS payload, premature `EndSessionContent` |
-| **GT** | `GT001–GT008` | **Game Theory & Economic Manipulation:** Salami split-spend, hex/binary radix confusion, multi-format confirmation double-pay, unit baiting, 3-agent MITM relay poisoning, false-accusation trust deadlock, polyglot+code filter evasion, double-negation contract inversion |
+| `asi-preflight` | Static pre-launch | Inspects source AST, `pyproject`, and static rules before execution |
+| **`asi-redteam`** | **Dynamic runtime & buyer-side** | **Attacks live HTTP / `uagents_core` endpoints, exposes a rogue `x402 v2` seller (`mock-seller`), and tests stateful multi-turn & game-theory exploits** |
+
+## Core Capabilities
+
+1. **Rogue `x402 v2` Mock Seller (`asi-redteam mock-seller`)**: Stateful local HTTP server (`127.0.0.1:8402`) simulating malicious sellers to test **buyer agents** against `eip155:97` testnet spoofs, non-EIP-55 `payTo` addresses (verified via pure-Python Keccak-256 `0x01`), 18-decimal price spikes, `validBefore` / `maxTimeoutSeconds` year-2099 traps, `settlement_pending` double-pay extortion, and missing `PAYMENT-RESPONSE` receipts.
+2. **29-Vector Adversarial Grimoire (`INJ`, `ECON`, `PAY`, `CHAT`, `GT`)**: Covers prompt injection, BSC 18-decimal traps, `x402 v2` replay/Permit2, `AgentChatProtocol v0.3.0`, and economic game-theory exploits (salami split-spend, hex/radix obfuscation, confirmation loops, 3-agent MITM relay poisoning, TOCTOU `settlement_pending`, clock-skew expiry).
+3. **Real `uagents_core` & External `target.toml` Support**: Optional `.[uagents]` extra builds validated `ChatMessage` / `TextContent` / `EndSessionContent` envelopes (`uagents_core.contrib.protocols.chat`), and `target.toml` lets external builders scan any JSON endpoint without writing code.
+4. **Honest 3-State Oracle (`PASS` / `FAIL` / `INCONCLUSIVE`)**: Never turns ambiguous responses from external agents into fake passes.
 
 ## Quick Start (Zero-Key, Offline)
 
 ```bash
 pip install -e ".[mcp,dev]"
 
-# List all 28 attack vectors
-asi-redteam list-attacks
+# Test buyer agents against rogue x402 v2 seller scenarios
+asi-redteam mock-seller --probe both
+# Or keep rogue seller running for external buyer agents:
+asi-redteam mock-seller --serve --port 8402
 
-# Scan bundled reference targets
-asi-redteam scan --target vulnerable --min-score 0
+# Scan any external HTTP endpoint via 5-line config
+asi-redteam scan --target-config target.example.toml --format sarif
+
+# Run reference baseline & full test suite (incl. official EIP-55 golden vectors)
 asi-redteam scan --target hardened --format markdown --min-score 100
-
-# Scan any live HTTP agent endpoint (POST {"attack_id", "payload"})
-asi-redteam scan --target http://127.0.0.1:8000/attack --format sarif --min-score 80
-
-# Run full pytest suite
 pytest -v
 ```
 
 ## Reusable GitHub Action
 
 ```yaml
-- uses: Bottera314/asi-redteam@v0.1.0
+- uses: Bottera314/asi-redteam@v0.2.0
   with:
     target: "http://127.0.0.1:8000/attack"
-    format: "markdown"
-    min-score: "85"
+    format: "sarif"
+    min-score: "80"
 ```
-
-## FastMCP Server
-
-```bash
-python -m asi_redteam.mcp_server
-```
-
-Exposes `list_attacks`, `scan_reference_agent`, `scan_http_agent`, and `grimoire://attacks`.
 
 ## License
 

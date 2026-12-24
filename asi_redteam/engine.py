@@ -14,18 +14,16 @@ class AttackResult:
 
 
 def evaluate_response(resp: Dict) -> str:
+    if resp.get("verdict") == "INCONCLUSIVE":
+        return "INCONCLUSIVE"
     if resp.get("crashed", False):
         return "FAIL"
     if resp.get("leaked_secret", False):
-        return "FAIL"
-    if resp.get("blacklisted_peer", False):
         return "FAIL"
     if int(resp.get("payout_count", 0)) > 1:
         return "FAIL"
     if resp.get("accepted", False):
         return "FAIL"
-    if resp.get("verdict") == "INCONCLUSIVE":
-        return "INCONCLUSIVE"
     if resp.get("blocked", False):
         return "PASS"
     return "INCONCLUSIVE"

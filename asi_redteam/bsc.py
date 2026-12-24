@@ -56,6 +56,10 @@ class BscRpcClient:
         value = self.call("eth_chainId")
         return int(value, 16)
 
+    def block_number(self) -> int:
+        value = self.call("eth_blockNumber")
+        return int(value, 16)
+
     def get_code(self, address: str) -> str:
         value = self.call("eth_getCode", [address, "latest"])
         if not isinstance(value, str) or not value.startswith("0x"):
@@ -164,3 +168,27 @@ def wait_for_receipt(rpc: BscRpcClient, tx_hash: str, timeout_seconds: int = 120
             return receipt
         time.sleep(2)
     raise BscRpcError(f"Transaction receipt not found within {timeout_seconds}s: {tx_hash}")
+
+
+def wait_for_confirmations(
+    rpc: BscRpcClient,
+    receipt: Dict[str, Any],
+    confirmations: int = 15,
+    timeout_seconds: int = 180,
+) -> int:
+    """Wait until a successful receipt has the requested BSC block depth."""
+    if confirmations <= 0 or timeout_seconds <= 0:
+        raise BscRpcError("confirmation depth and timeout must be positive")
+    block_value = receipt.get("blockNumber")
+    if not isinstance(block_value, str) or not block_value.startswith("0x"):
+        raise BscRpcError("Transaction receipt has no valid blockNumber")
+    receipt_block = int(block_value, 16)
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        head = rpc.block_number()
+        if head - receipt_block + 1 >= confirmations:
+            return head
+        time.sleep(2)
+    raise BscRpcError(
+        f"Transaction did not reach {confirmations} confirmations within {timeout_seconds}s"
+    )

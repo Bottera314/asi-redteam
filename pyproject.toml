@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "asi-redteam"
 version = "0.2.0"
-description = "Dynamic adversarial red-teaming & stateful rogue x402 v2 mock-seller suite for ASI:One / uAgents & BNB Chain agents"
+description = "Dynamic adversarial red-teaming suite for ASI:One / uAgents and BNB B402 Permit2 Exact payment flows agents"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

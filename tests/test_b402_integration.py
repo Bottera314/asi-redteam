@@ -158,6 +158,44 @@ def test_b402_rejects_non_success_envelope(monkeypatch):
         client.supported()
 
 
+
+def test_b402_settle_parses_success_envelope(monkeypatch):
+    client, _ = make_client()
+    monkeypatch.setattr(
+        "asi_redteam.b402.urlopen",
+        lambda request, timeout: FakeResponse({
+            "code": "000000",
+            "message": "success",
+            "data": {
+                "success": True,
+                "transaction": "0x" + ("a" * 64),
+                "payer": "0x1111111111111111111111111111111111111111",
+                "network": "eip155:56",
+                "amount": "1000000000000000000",
+            },
+        }),
+    )
+    requirements = {
+        "scheme": "exact",
+        "network": "eip155:56",
+        "amount": "1000000000000000000",
+        "asset": "0x55d398326f99059fF775485246999027B3197955",
+        "payTo": "0x2222222222222222222222222222222222222222",
+        "maxTimeoutSeconds": 120,
+        "extra": {
+            "assetTransferMethod": "permit2-exact",
+            "name": "Tether USD",
+            "version": "1",
+            "signerAddress": "0x34F7a661160780Ce1346e6D7B96D2bE244590899",
+            "spenderAddress": "0x3038f7ac3b4D1a3fe886BdCB5cD01e9f6BDd8633",
+        },
+    }
+    payload = {"x402Version": 2, "accepted": requirements, "payload": {}}
+    result = client.settle(payload, requirements)
+    assert result["success"] is True
+    assert result["network"] == "eip155:56"
+    assert len(result["transaction"]) == 66
+
 def _topic(address):
     return "0x" + "0" * 24 + address[2:].lower()
 

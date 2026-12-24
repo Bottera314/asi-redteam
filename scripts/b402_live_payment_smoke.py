@@ -91,8 +91,16 @@ def validate_payment(payload: Dict[str, Any], requirements: Dict[str, Any], supp
         raise ValueError("Signed permitted amount does not exactly equal requirements.amount")
     if str(witness.get("to", "")).lower() != requirements["payTo"].lower():
         raise ValueError("Signed Permit2 witness recipient does not match requirements.payTo")
-    if not TX_RE.fullmatch(str(body.get("signature", ""))):
-        raise ValueError("This smoke runner accepts 65-byte EOA signatures only")
+    signature = str(body.get("signature", ""))
+    if (
+        not signature.startswith("0x")
+        or len(signature) < 132
+        or len(signature) % 2 != 0
+        or not all(char in "0123456789abcdefABCDEF" for char in signature[2:])
+    ):
+        raise ValueError("Permit2 signature must be a non-empty even-length 0x-prefixed hex value")
+    if not isinstance(payload.get("resource"), dict) or not payload["resource"].get("url"):
+        raise ValueError("x402 v2 payload.resource.url is required")
     return auth
 
 
@@ -110,6 +118,8 @@ def main() -> int:
         parser.error("--settle requires BOTH --confirm-mainnet-settlement and --max-amount-atomic")
     if args.max_amount_atomic is not None and args.max_amount_atomic <= 0:
         parser.error("--max-amount-atomic must be positive")
+    if args.receipt_timeout <= 0:
+        parser.error("--receipt-timeout must be positive")
 
     try:
         client = B402Client.from_env()
@@ -136,6 +146,12 @@ def main() -> int:
         ):
             if rpc.get_code(address) in ("0x", "0x0", ""):
                 raise BscRpcError(f"{label} has no deployed code at {address}")
+        token_symbol = rpc.token_symbol(requirements["asset"]).upper()
+        token_decimals = rpc.token_decimals(requirements["asset"])
+        if token_symbol not in {"USDT", "USDC"} or token_decimals != 18:
+            raise BscRpcError(
+                f"Token metadata mismatch: symbol={token_symbol!r}, decimals={token_decimals}; expected BSC USDT/USDC (18)"
+            )
 
         payer = auth["from"]
         token = requirements["asset"]
@@ -189,12 +205,18 @@ def main() -> int:
                 "witness": {"to": auth["witness"]["to"], "validAfter": int(auth["witness"]["validAfter"])},
             },
         }
-        recovered = Account.recover_message(
-            encode_typed_data(full_message=typed),
-            signature=payload["payload"]["signature"],
-        )
-        if recovered.lower() != payer.lower():
-            raise ValueError("Local EIP-712 signer recovery does not match permit2Authorization.from")
+        signature = payload["payload"]["signature"]
+        locally_recovered = False
+        if len(signature) == 132:
+            recovered = Account.recover_message(
+                encode_typed_data(full_message=typed),
+                signature=signature,
+            )
+            if recovered.lower() != payer.lower():
+                raise ValueError("Local EIP-712 signer recovery does not match permit2Authorization.from")
+            locally_recovered = True
+        # Longer ERC-1271/ERC-7739 smart-account envelopes cannot be ecrecovered
+        # locally. B402 /verify is authoritative and validates them on-chain.
 
         verified = client.verify(payload, requirements)
         if verified.get("isValid") is not True or verified.get("payer", "").lower() != payer.lower():
@@ -211,6 +233,7 @@ def main() -> int:
             "pay_to": requirements["payTo"],
             "spender": auth["spender"],
             "b402_verify": "valid",
+            "local_eoa_recovery": locally_recovered,
             "settlement": "not_submitted" if not args.settle else "submitting",
         }, indent=2))
 

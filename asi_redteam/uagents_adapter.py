@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 import urllib.error
 import urllib.request
 import uuid

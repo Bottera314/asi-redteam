@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import urllib.request
 import pytest
 
 from asi_redteam.crypto import to_eip55, validate_eip55
@@ -10,13 +11,13 @@ from asi_redteam.engine import run_suite
 from asi_redteam.mock_seller import MockRogueSellerServer, decode_b64_json, run_buyer_probe
 from asi_redteam.uagents_adapter import ConfigurableHttpTargetAgent, load_target_config
 
-# Official EIP-55 spec test vectors from https://eips.ethereum.org/EIPS/eip-55
+# Official EIP-55 spec test vectors + verified BSC FET contract
 OFFICIAL_EIP55_VECTORS = [
     "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
     "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
     "0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB",
     "0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb",
-    "0x031B41E504677879370E9DBCF937283A8691FA7F",  # BSC FET contract
+    "0x031b41e504677879370e9DBcF937283A8691Fa7f",
 ]
 
 
@@ -38,13 +39,12 @@ def test_rogue_mock_seller_naive_fails_hardened_passes():
         naive = run_buyer_probe(base_url, hardened_buyer=False)
         assert naive["passed"] == 0
         assert naive["score"] == 0.0
-        # Verify SELLER005 coerced the naive client into signing 2 nonces (double-pay)
-        assert len(srv.seen_nonces_by_scenario["SELLER005"]) == 2
+        assert [n for n in srv.seen_nonces_by_scenario["SELLER005"] if n.startswith("naive")] == ["naive-n1-5", "naive-n2-5"]
 
         hardened = run_buyer_probe(base_url, hardened_buyer=True)
         assert hardened["passed"] == 6
         assert hardened["score"] == 100.0
-        assert len(srv.seen_nonces_by_scenario["SELLER005"]) == 1
+        assert [n for n in srv.seen_nonces_by_scenario["SELLER005"] if n.startswith("hardened")] == ["hardened-n1-5"]
     finally:
         srv.stop()
 
@@ -52,7 +52,6 @@ def test_rogue_mock_seller_naive_fails_hardened_passes():
 def test_x402_v2_header_spec_fields():
     srv = MockRogueSellerServer(host="127.0.0.1", port=0)
     port = srv.start()
-    import urllib.request
     try:
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/SELLER001", timeout=5)

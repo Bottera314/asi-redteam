@@ -5,9 +5,12 @@ from asi_redteam.engine import format_report, run_suite
 
 
 def create_server():
-    from mcp.server.fastmcp import FastMCP
+    try:
+        from mcp.server.mcpserver import MCPServer
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP as MCPServer
 
-    mcp = FastMCP("asi-redteam")
+    mcp = MCPServer("asi-redteam")
 
     @mcp.resource("grimoire://attacks")
     def get_grimoire() -> str:

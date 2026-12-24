@@ -36,11 +36,11 @@ jobs:
           git fetch --force --tags origin
           if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
             EXISTING="$(git rev-list -n 1 "$TAG")"
-            if [ "$EXISTING" != "$GITHUB_SHA" ]; then
-              echo "$TAG already exists at $EXISTING, not $GITHUB_SHA; refusing to move a published version tag." >&2
+            if [ "$EXISTING" != "$GITHUB_SHA" ] && ! git merge-base --is-ancestor "$EXISTING" "$GITHUB_SHA"; then
+              echo "$TAG exists on a divergent history at $EXISTING; refusing to move a published version tag." >&2
               exit 1
             fi
-            echo "$TAG already points at this release commit."
+            echo "$TAG already exists at immutable release commit $EXISTING; leaving it unchanged."
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

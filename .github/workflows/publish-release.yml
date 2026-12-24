@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +30,8 @@ jobs:
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
       - name: Create and push annotated version tag
         env:
-          TAG: \${{ steps.version.outputs.tag }}
-          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git fetch --force --tags origin
           if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
@@ -48,8 +49,8 @@ jobs:
           fi
       - name: Create GitHub release
         env:
-          TAG: \${{ steps.version.outputs.tag }}
-          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "GitHub release $TAG already exists."

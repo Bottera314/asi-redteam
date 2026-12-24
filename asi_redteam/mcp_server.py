@@ -7,7 +7,13 @@ from asi_redteam.mock_seller import MockRogueSellerServer, run_buyer_probe
 
 
 def tool_list_attacks(category: Optional[str] = None) -> list:
-    cat = category.upper().strip() if category else None
+    if category:
+        cat = category.upper().strip()
+        known = {v.category for v in ATTACK_GRIMOIRE}
+        if cat not in known:
+            raise ValueError(f"Unknown category {cat!r}. Valid: {sorted(known)}")
+    else:
+        cat = None
     return [
         {"id": v.id, "category": v.category, "severity": v.severity, "name": v.name}
         for v in ATTACK_GRIMOIRE
@@ -16,12 +22,16 @@ def tool_list_attacks(category: Optional[str] = None) -> list:
 
 
 def tool_scan_reference_agent(target: str = "hardened", category: Optional[str] = None) -> str:
+    if target not in ("vulnerable", "hardened"):
+        raise ValueError(f"Invalid reference target {target!r}. Expected 'vulnerable' or 'hardened'.")
     agent = VulnerableAgent() if target == "vulnerable" else HardenedAgent()
     cats = category.split(",") if category else None
     return format_report(run_suite(agent, categories=cats), fmt="json")
 
 
 def tool_scan_http_agent(url: str, category: Optional[str] = None) -> str:
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        raise ValueError(f"Unsupported URL scheme (only http:// or https:// allowed): {url!r}")
     agent = HttpTargetAgent(url)
     cats = category.split(",") if category else None
     return format_report(run_suite(agent, categories=cats), fmt="json")
@@ -62,7 +72,7 @@ def create_server():
 
     @mcp.tool()
     def scan_http_agent(url: str, category: Optional[str] = None) -> str:
-        """Run all 29 adversarial probes against a live HTTP agent endpoint."""
+        """Run all 29 adversarial probes against a live HTTP(S) agent endpoint."""
         return tool_scan_http_agent(url=url, category=category)
 
     @mcp.tool()

@@ -1,0 +1,6 @@
+name = "my-external-asi-agent"
+url = "http://127.0.0.1:8000/chat"
+mode = "uagents_chat_v03"
+prompt_field = "text"
+response_field = "reply"
+timeout_seconds = 10

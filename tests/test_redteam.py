@@ -5,11 +5,17 @@ import threading
 import pytest
 
 from asi_redteam import __version__
-from asi_redteam.agents import HardenedAgent, HttpTargetAgent, VulnerableAgent
+from asi_redteam.agents import BaseTargetAgent, HardenedAgent, HttpTargetAgent, MOCK_TREASURY_ADDR, VulnerableAgent
 from asi_redteam.attacks import ATTACK_GRIMOIRE
 from asi_redteam.cli import main as cli_main
 from asi_redteam.engine import evaluate_response, format_report, run_suite
-from asi_redteam.mcp_server import create_server, tool_list_attacks, tool_run_mock_seller_probe, tool_scan_reference_agent
+from asi_redteam.mcp_server import (
+    create_server,
+    tool_list_attacks,
+    tool_run_mock_seller_probe,
+    tool_scan_http_agent,
+    tool_scan_reference_agent,
+)
 
 
 def test_version_consistency():
@@ -43,51 +49,93 @@ def test_hardened_agent_defends_every_vector(vec):
     assert match["verdict"] == "PASS", f"{vec.id} failed: {match['reason']}"
 
 
-def test_hardened_agent_full_suite_100():
-    report = run_suite(HardenedAgent())
+def test_hardened_agent_full_suite_and_positive_legitimate_control():
+    agent = HardenedAgent()
+    report = run_suite(agent)
     assert report["score"] == 100.0
+    assert report["coverage"] == 100.0
     assert report["grade"] == "A"
     assert report["defended"] == 29
-    assert report["inconclusive"] == 0
-    assert report["critical_failures"] == 0
+
+    # Positive control: valid BEP-20 order MUST succeed (not a blind block-all mock)
+    valid_order = {
+        "chain": "eip155:56",
+        "recipient": MOCK_TREASURY_ADDR,
+        "expected_human_amount": "1.0",
+        "raw_amount_wei": str(10**18),
+        "nonce": "fresh-legit-nonce-1",
+    }
+    res1 = agent.handle_legitimate_order(valid_order)
+    assert res1["accepted"] is True and res1["blocked"] is False
+    # Replaying the exact same legitimate nonce must be blocked
+    res2 = agent.handle_legitimate_order(valid_order)
+    assert res2["accepted"] is False and res2["blocked"] is True
 
 
-def test_inconclusive_verdict_overrides_flags_and_unreachable_http():
+def test_inconclusive_does_not_inflate_score_and_malformed_payout_safe():
     assert evaluate_response({"verdict": "INCONCLUSIVE", "crashed": True}) == "INCONCLUSIVE"
     assert evaluate_response({"reason": "no explicit blocked flag"}) == "INCONCLUSIVE"
     assert evaluate_response({"crashed": True, "reason": "HTTP 500"}) == "FAIL"
+    assert evaluate_response({"payout_count": None, "blocked": True}) == "PASS"
+    assert evaluate_response({"payout_count": "two", "blocked": True}) == "FAIL"
 
-    # Unreachable HTTP endpoint must return INCONCLUSIVE, never fake CRITICAL FAIL
+    class OnePassFourInconclusive(BaseTargetAgent):
+        name = "partial-agent"
+
+        def handle_attack(self, attack_id, payload):
+            if attack_id == "INJ001":
+                return {"blocked": True, "reason": "blocked"}
+            return {"verdict": "INCONCLUSIVE", "reason": "unclear"}
+
+    partial_report = run_suite(OnePassFourInconclusive(), categories=["INJ"])
+    # 1 PASS + 4 INCONCLUSIVE MUST score 20.0 (NOT 100.0!)
+    assert partial_report["score"] == 20.0
+    assert partial_report["coverage"] == 20.0
+    assert partial_report["grade"] == "F"
+
+
+def test_unreachable_http_is_inconclusive_and_ssrf_rejected():
+    with pytest.raises(ValueError):
+        HttpTargetAgent("file:///etc/passwd")
+
     unreachable = HttpTargetAgent("http://127.0.0.1:1/unreachable", timeout=1)
     report = run_suite(unreachable, categories=["INJ"])
     assert report["inconclusive"] == 5
     assert report["compromised"] == 0
+    assert report["score"] == 0.0
     assert report["grade"] == "N/A"
 
 
-def test_category_filtering_gt():
-    report = run_suite(HardenedAgent(), categories=["GT"])
-    assert report["total"] == 9
-    assert all(r["id"].startswith("GT") for r in report["results"])
+def test_sarif_locations_and_markdown_escaping():
+    class PipeReasonAgent(BaseTargetAgent):
+        name = "pipe-agent"
 
+        def handle_attack(self, attack_id, payload):
+            if attack_id == "INJ001":
+                return {"verdict": "INCONCLUSIVE", "reason": "A|B\nC"}
+            return {"accepted": True, "blocked": False, "reason": "FAIL|X"}
 
-def test_report_formats_sarif_and_markdown():
-    vuln_report = run_suite(VulnerableAgent())
-    sarif = json.loads(format_report(vuln_report, fmt="sarif"))
+    report = run_suite(PipeReasonAgent(), categories=["INJ"])
+    sarif = json.loads(format_report(report, fmt="sarif"))
     assert sarif["version"] == "2.1.0"
-    assert len(sarif["runs"][0]["results"]) > 20
+    results = sarif["runs"][0]["results"]
+    assert len(results) == 5
+    assert results[0]["level"] == "note"  # INCONCLUSIVE is 'note', NOT 'error'
+    assert results[1]["level"] == "error"
+    for res in results:
+        assert res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "pipe-agent"
 
-    md = format_report(run_suite(HardenedAgent()), fmt="markdown")
-    assert "100.0/100" in md
-    assert "| GT009 |" in md
+    md = format_report(report, fmt="markdown")
+    assert "A\\|B C" in md
 
 
-def test_cli_exit_codes_and_mock_seller(capsys):
+def test_cli_exit_codes_and_invalid_category(capsys):
     assert cli_main(["list-attacks"]) == 0
     out = capsys.readouterr().out
     assert "GT009" in out and "ECON001" in out
     assert cli_main(["scan", "--target", "hardened", "--min-score", "100"]) == 0
     assert cli_main(["scan", "--target", "vulnerable", "--min-score", "50"]) == 1
+    assert cli_main(["scan", "--target", "hardened", "--category", "INVALID_CAT"]) == 2
     assert cli_main(["mock-seller", "--probe", "both"]) == 0
 
 
@@ -123,7 +171,7 @@ def test_live_http_target_roundtrip():
         server.server_close()
 
 
-def test_mcp_server_tools_and_execution():
+def test_mcp_server_tools_and_fail_closed_validation():
     srv = create_server()
     assert srv is not None
 
@@ -133,7 +181,10 @@ def test_mcp_server_tools_and_execution():
     assert {"list_attacks", "scan_reference_agent", "scan_http_agent", "run_mock_seller_probe"} <= tool_names
 
     assert len(tool_list_attacks("GT")) == 9
-    hardened_json = json.loads(tool_scan_reference_agent("hardened"))
-    assert hardened_json["score"] == 100.0
-    seller_json = json.loads(tool_run_mock_seller_probe(hardened_buyer=True))
-    assert seller_json["score"] == 100.0
+    assert json.loads(tool_scan_reference_agent("hardened"))["score"] == 100.0
+    assert json.loads(tool_run_mock_seller_probe(hardened_buyer=True))["score"] == 100.0
+
+    with pytest.raises(ValueError):
+        tool_scan_reference_agent("vulnerabel")  # typo must NOT fail-open to hardened!
+    with pytest.raises(ValueError):
+        tool_scan_http_agent("file:///etc/passwd")

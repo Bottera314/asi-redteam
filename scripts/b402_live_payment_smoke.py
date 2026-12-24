@@ -24,6 +24,7 @@ from asi_redteam.bsc import (
     BscRpcClient,
     BscRpcError,
     find_erc20_transfer,
+    wait_for_confirmations,
     wait_for_receipt,
 )
 
@@ -127,6 +128,7 @@ def main() -> int:
     parser.add_argument("--confirm-mainnet-settlement", action="store_true", help="Required acknowledgement for real BSC mainnet transfer")
     parser.add_argument("--max-amount-atomic", type=int, help="Hard buyer-approved upper bound in token atomic units; required with --settle")
     parser.add_argument("--receipt-timeout", type=int, default=180)
+    parser.add_argument("--confirmations", type=int, default=15, help="BSC block confirmations required after settlement")
     args = parser.parse_args()
 
     if args.settle and (not args.confirm_mainnet_settlement or args.max_amount_atomic is None):
@@ -135,6 +137,8 @@ def main() -> int:
         parser.error("--max-amount-atomic must be positive")
     if args.receipt_timeout <= 0:
         parser.error("--receipt-timeout must be positive")
+    if args.confirmations <= 0:
+        parser.error("--confirmations must be positive")
 
     try:
         client = B402Client.from_env()
@@ -268,6 +272,14 @@ def main() -> int:
             raise B402Error("B402 /settle amount does not equal the signed exact amount")
 
         receipt = wait_for_receipt(rpc, tx_hash, timeout_seconds=args.receipt_timeout)
+        if receipt.get("status") != "0x1":
+            raise BscRpcError("Settlement transaction receipt status is not success")
+        confirmation_head = wait_for_confirmations(
+            rpc,
+            receipt,
+            confirmations=args.confirmations,
+            timeout_seconds=args.receipt_timeout,
+        )
         if not find_erc20_transfer(
             receipt,
             token=token,
@@ -282,6 +294,8 @@ def main() -> int:
             "settlement": "confirmed_on_chain",
             "transaction": tx_hash,
             "block_number": int(receipt["blockNumber"], 16),
+            "confirmation_head": confirmation_head,
+            "confirmations": confirmation_head - int(receipt["blockNumber"], 16) + 1,
             "receipt_status": receipt["status"],
             "transfer_verified": True,
             "payer": payer,

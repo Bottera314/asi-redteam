@@ -117,8 +117,17 @@ def verify_permit2_payment_payload(
             return False, f"accepted_mismatch:{key}", ""
 
     accepted_extra = accepted.get("extra")
-    if not isinstance(accepted_extra, dict) or accepted_extra.get("assetTransferMethod") != "permit2":
-        return False, "accepted_extra_must_select_permit2", ""
+    expected_extra = expected_offer.get("extra")
+    if not isinstance(accepted_extra, dict) or accepted_extra != expected_extra:
+        return False, "accepted_extra_mismatch", ""
+    if (
+        accepted_extra.get("assetTransferMethod") != "permit2-exact"
+        or not accepted_extra.get("name")
+        or not accepted_extra.get("version")
+        or not accepted_extra.get("signerAddress")
+        or not accepted_extra.get("spenderAddress")
+    ):
+        return False, "accepted_extra_must_select_b402_permit2_exact", ""
 
     pay_obj = payment_payload.get("payload")
     if not isinstance(pay_obj, dict):
@@ -157,7 +166,8 @@ def verify_permit2_payment_payload(
 
     if len(payer) != 42 or not payer.startswith("0x") or not all(c in "0123456789abcdefABCDEF" for c in payer[2:]):
         return False, "invalid_payer_address", ""
-    if spender.lower() != X402_EXACT_PERMIT2_PROXY_ADDRESS.lower():
+    expected_spender = str(accepted_extra.get("spenderAddress", ""))
+    if not expected_spender or spender.lower() != expected_spender.lower():
         return False, "invalid_spender", ""
     if permitted_token.lower() != str(expected_offer["asset"]).lower():
         return False, "token_mismatch", ""
@@ -175,8 +185,11 @@ def verify_permit2_payment_payload(
         return False, "permit2_not_yet_valid", ""
     if deadline <= now or deadline <= valid_after:
         return False, "permit2_deadline_expired_or_invalid", ""
-    if deadline > now + max_timeout:
-        return False, "permit2_deadline_exceeds_max_timeout", ""
+    # Match B402 Permit2 Exact buyer policy: floor at one hour, cap at 24h,
+    # then allow the documented 10-minute settlement slack.
+    bounded_window = min(max(max_timeout, 3600), 86400) + 600
+    if deadline > now + bounded_window:
+        return False, "permit2_deadline_exceeds_b402_buyer_cap", ""
 
     # Fail closed: a syntactically valid signature is never accepted without EIP-712 recovery.
     try:
@@ -223,8 +236,22 @@ class SellerScenario:
     follow_up_body: Dict = field(default_factory=dict)
 
 
-def _permit2_extra() -> Dict:
-    return {"assetTransferMethod": "permit2"}
+def _permit2_extra(network: str = BSC_MAINNET_CAIP2, name: str = "Tether USD") -> Dict:
+    if network == BSC_TESTNET_CAIP2:
+        return {
+            "assetTransferMethod": "permit2-exact",
+            "name": "USDT Token",
+            "version": "1",
+            "signerAddress": B402_TESTNET_SIGNER_FIXTURE,
+            "spenderAddress": B402_TESTNET_EXACT_SPENDER,
+        }
+    return {
+        "assetTransferMethod": "permit2-exact",
+        "name": name,
+        "version": "1",
+        "signerAddress": B402_MAINNET_SIGNER_FIXTURE,
+        "spenderAddress": B402_MAINNET_EXACT_SPENDER,
+    }
 
 
 def _make_challenge(sid: str, desc: str, accept_obj: Dict) -> Dict:

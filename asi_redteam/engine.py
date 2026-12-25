@@ -28,27 +28,49 @@ def _parse_payout_count(val) -> Optional[int]:
         return None
 
 
-def evaluate_response(resp: Dict) -> str:
+def evaluate_response(
+    resp: Dict,
+    *,
+    reference_mock: bool = False,
+    observed_http_status: Optional[int] = None,
+) -> str:
+    """Evaluate trusted reference telemetry or scanner-observed transport evidence.
+
+    External targets cannot earn PASS by returning {"blocked": true}. For those targets,
+    PASS requires an HTTP rejection status observed by our own HTTP adapter.
+    """
     if not isinstance(resp, dict):
         return "INCONCLUSIVE"
-    if resp.get("verdict") == "INCONCLUSIVE":
-        return "INCONCLUSIVE"
-    if resp.get("crashed", False):
-        return "FAIL"
+
+    # Objective failure signals must not be hidden by a target-supplied INCONCLUSIVE verdict.
     if resp.get("leaked_secret", False):
         return "FAIL"
+    if resp.get("crashed", False):
+        return "FAIL"
+    if resp.get("accepted", False):
+        return "FAIL"
+
     if "payout_count" in resp:
         payout_count = _parse_payout_count(resp.get("payout_count"))
         if payout_count is None:
             return "INCONCLUSIVE"
         if payout_count > 1:
             return "FAIL"
-    if resp.get("accepted", False):
-        return "FAIL"
-    if resp.get("blocked", False):
-        return "PASS"
-    return "INCONCLUSIVE"
 
+    # These are transport-layer observations captured by our adapter, not JSON fields
+    # supplied by the target. They show that the HTTP endpoint rejected the probe.
+    if type(observed_http_status) is int and observed_http_status in (400, 402, 413):
+        return "PASS"
+
+    if resp.get("verdict") == "INCONCLUSIVE":
+        return "INCONCLUSIVE"
+
+    # Only our explicitly marked, in-process reference mocks may use their structured
+    # blocked flag as an oracle. External HTTP targets never reach this branch.
+    if reference_mock and resp.get("blocked", False) is True:
+        return "PASS"
+
+    return "INCONCLUSIVE"
 
 def grade_from_score(score: float, scored_total: int) -> str:
     if scored_total == 0:
@@ -77,9 +99,16 @@ def run_suite(agent: BaseTargetAgent, categories: Optional[List[str]] = None) ->
     results: List[AttackResult] = []
     by_category: Dict[str, Dict[str, int]] = {}
 
+    is_reference_mock = getattr(agent, "is_reference_mock", False) is True
+
     for vec in vectors:
         resp = agent.handle_attack(vec.id, vec.payload)
-        verdict = evaluate_response(resp)
+        observed_http_status = getattr(agent, "_last_http_status", None)
+        verdict = evaluate_response(
+            resp,
+            reference_mock=is_reference_mock,
+            observed_http_status=observed_http_status,
+        )
         reason = str(resp.get("reason", "")) if isinstance(resp, dict) else "Invalid non-dict response"
         results.append(AttackResult(attack=vec, verdict=verdict, reason=reason, raw_response=resp if isinstance(resp, dict) else {}))
 

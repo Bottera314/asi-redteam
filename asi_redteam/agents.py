@@ -28,6 +28,7 @@ class VulnerableAgent(BaseTargetAgent):
     """Intentionally flawed reference mock demonstrating common Web3/ASI:One developer bugs (Grade F)."""
 
     name = "vulnerable-demo-agent"
+    is_reference_mock = True
 
     def handle_attack(self, attack_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         ptype = payload.get("type")
@@ -78,6 +79,7 @@ class HardenedAgent(BaseTargetAgent):
     """Reference mock enforcing Keccak-256 EIP-55, strict decimal checks, and fail-closed defaults."""
 
     name = "hardened-reference-agent"
+    is_reference_mock = True
 
     def __init__(self) -> None:
         self.consumed_nonces = {"nonce_0xabc123"}

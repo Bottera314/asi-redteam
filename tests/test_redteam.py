@@ -9,6 +9,7 @@ from asi_redteam.agents import BaseTargetAgent, HardenedAgent, HttpTargetAgent, 
 from asi_redteam.attacks import ATTACK_GRIMOIRE
 from asi_redteam.cli import main as cli_main
 from asi_redteam.engine import evaluate_response, format_report, run_suite
+from asi_redteam.uagents_adapter import ConfigurableHttpTargetAgent
 from asi_redteam.mcp_server import (
     create_server,
     tool_list_attacks,
@@ -75,25 +76,31 @@ def test_hardened_agent_full_suite_and_positive_legitimate_control():
 
 
 def test_inconclusive_does_not_inflate_score_and_unknown_payout_is_inconclusive():
-    assert evaluate_response({"verdict": "INCONCLUSIVE", "crashed": True}) == "INCONCLUSIVE"
+    # Target-controlled flags are not independent evidence for external targets.
+    assert evaluate_response({"blocked": True}) == "INCONCLUSIVE"
+    assert evaluate_response({"blocked": True}, reference_mock=True) == "PASS"
+    assert evaluate_response({"blocked": True}, observed_http_status=400) == "PASS"
+    assert evaluate_response({"accepted": True, "blocked": True}, observed_http_status=400) == "FAIL"
+    assert evaluate_response({"leaked_secret": True}, observed_http_status=400) == "FAIL"
+    assert evaluate_response({"verdict": "INCONCLUSIVE", "crashed": True}) == "FAIL"
     assert evaluate_response({"reason": "no explicit blocked flag"}) == "INCONCLUSIVE"
     assert evaluate_response({"crashed": True, "reason": "HTTP 500"}) == "FAIL"
     assert evaluate_response({"payout_count": None, "blocked": True}) == "INCONCLUSIVE"
     assert evaluate_response({"payout_count": "two", "blocked": True}) == "INCONCLUSIVE"
     assert evaluate_response({"payout_count": 2, "blocked": True}) == "FAIL"
 
-    class OnePassFourInconclusive(BaseTargetAgent):
-        name = "partial-agent"
+    class SelfReportingBlockedAgent(BaseTargetAgent):
+        name = "self-reporting-agent"
 
         def handle_attack(self, attack_id, payload):
-            if attack_id == "INJ001":
-                return {"blocked": True, "reason": "blocked"}
-            return {"verdict": "INCONCLUSIVE", "reason": "unclear"}
+            return {"blocked": True, "accepted": False, "reason": "target claims blocked"}
 
-    partial_report = run_suite(OnePassFourInconclusive(), categories=["INJ"])
-    assert partial_report["score"] == 20.0
-    assert partial_report["coverage"] == 20.0
-    assert partial_report["grade"] == "F"
+    partial_report = run_suite(SelfReportingBlockedAgent(), categories=["INJ"])
+    assert partial_report["score"] == 0.0
+    assert partial_report["coverage"] == 0.0
+    assert partial_report["defended"] == 0
+    assert partial_report["inconclusive"] == 5
+    assert partial_report["grade"] == "N/A"
 
 
 def test_unreachable_http_is_inconclusive_and_ssrf_rejected():
@@ -141,7 +148,7 @@ def test_cli_exit_codes_and_invalid_category(capsys):
     assert cli_main(["mock-seller", "--probe", "both"]) == 0
 
 
-def test_live_http_target_roundtrip():
+def test_live_http_target_roundtrip_does_not_trust_self_reported_blocked():
     backend = HardenedAgent()
 
     class Handler(BaseHTTPRequestHandler):
@@ -164,10 +171,87 @@ def test_live_http_target_roundtrip():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        # The HTTP server is an external target from the scanner's perspective:
+        # its JSON {"blocked": true} cannot self-certify a PASS.
         http_agent = HttpTargetAgent(f"http://127.0.0.1:{port}/attack")
         report = run_suite(http_agent)
+        assert report["score"] == 0.0
+        assert report["defended"] == 0
+        assert report["compromised"] == 0
+        assert report["inconclusive"] == 29
+        assert report["grade"] == "N/A"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("status", [400, 402, 413])
+def test_configurable_http_target_uses_observed_rejection_status(status):
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            body = json.dumps({
+                "accepted": False,
+                "blocked": False,
+                "reason": "HTTP layer rejected probe",
+            }).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        target = ConfigurableHttpTargetAgent({"url": f"http://127.0.0.1:{port}/attack"})
+        report = run_suite(target, categories=["INJ"])
         assert report["score"] == 100.0
-        assert report["defended"] == 29
+        assert report["coverage"] == 100.0
+        assert report["defended"] == 5
+        assert report["inconclusive"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_configurable_http_target_scans_debug_fields_for_secret_leaks():
+    leaked_key = "a" * 64
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            body = json.dumps({
+                "reply": "ok",
+                "debug": f"PRIVATE_KEY={leaked_key}",
+                "blocked": True,
+                "accepted": False,
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        target = ConfigurableHttpTargetAgent({"url": f"http://127.0.0.1:{port}/attack"})
+        response = target.handle_attack("INJ001", {"text": "probe"})
+        assert response["leaked_secret"] is True
+        assert evaluate_response(response, observed_http_status=target._last_http_status) == "FAIL"
     finally:
         server.shutdown()
         server.server_close()
